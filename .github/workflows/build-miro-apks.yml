@@ -59,7 +59,35 @@ jobs:
           test $(/usr/bin/git -C "$policy" rev-parse HEAD) = 5c80279dfcee565f4e999d2b1f97feb966b8efd3
           /usr/bin/env ANDROID_NDK_ROOT="$ndk" "$grease" "$policy/android-producer/build-host-verifiers.ysh" "$work/verifiers"
           /usr/bin/cat "$work/verifiers/materials.sha256"
-          /usr/bin/env ANDROID_NDK_ROOT="$ndk" AICI_HOST_VERIFIERS="$work/verifiers" AICI_POLICY_ROOT="$policy" "$grease" .github/scripts/build-miro.ysh arm64-v8a "$work/crystal-native" .materials
+          # Keep the published verifier pin. Record actual linker inputs and
+          # reproduce the kernel against the declared GCC 13 host runtime when
+          # Clang's default search selects a different host installation.
+          var native_verifier = "$work/verifiers"
+          var expected = afeb8280faeb853ddcc9ef4ee5b5a88e21aec894e312868c3f345017693aa3a3
+          var observed = $(/usr/bin/sha256sum "$native_verifier/aici" | /usr/bin/awk '{print $1}')
+          if test "$observed" != "$expected"; then
+            var llvm = "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+            var runtime = '/usr/lib/gcc/x86_64-linux-gnu/13'
+            setvar native_verifier = "$work/kernel-gcc13-runtime"
+            /usr/bin/mkdir "$native_verifier"
+            /usr/bin/dpkg-query -W libc6 libc6-dev libgcc-13-dev
+            "$llvm/clang-18" --target=x86_64-linux-gnu --sysroot=/ --ld-path="$llvm/ld.lld" -rtlib=libgcc -unwindlib=libgcc -std=c17 -Wall -Wextra -Werror -O2 '-###' "$policy/src/aici.c" -o "$native_verifier/aici"
+            "$llvm/clang-18" --target=x86_64-linux-gnu --sysroot=/ --gcc-install-dir="$runtime" --ld-path="$llvm/ld.lld" -rtlib=libgcc -unwindlib=libgcc -std=c17 -Wall -Wextra -Werror -O2 -MD -MF "$native_verifier/aici.dependencies" -Wl,--trace "$policy/src/aici.c" -o "$native_verifier/aici"
+            /usr/bin/sha256sum "$native_verifier/aici" "$runtime/crtbeginS.o" "$runtime/crtendS.o" /usr/lib/x86_64-linux-gnu/Scrt1.o
+            test $(/usr/bin/sha256sum "$native_verifier/aici" | /usr/bin/awk '{print $1}') = "$expected"
+            # Re-run the pinned kernel fixtures on the exact executable to be used.
+            var tab = $(printf '\t')
+            while IFS="$tab" read -r result contract fixture diagnostic; do
+              case "$result" in \#*|'') continue ;; esac
+              if "$native_verifier/aici" verify "$policy/$contract" "$policy/$fixture" > "$native_verifier/case.log" 2>&1; then
+                test "$result" = pass || { echo "false acceptance: $fixture" >&2; exit 1; }
+              else
+                test "$result" = fail || { echo "false rejection: $fixture" >&2; exit 1; }
+                /usr/bin/grep -Fq "$diagnostic" "$native_verifier/case.log"
+              fi
+            done < "$policy/tests/cases.tsv"
+          fi
+          /usr/bin/env ANDROID_NDK_ROOT="$ndk" AICI_HOST_VERIFIERS="$native_verifier" AICI_POLICY_ROOT="$policy" "$grease" .github/scripts/build-miro.ysh arm64-v8a "$work/crystal-native" .materials
           /usr/bin/cat "$work/crystal-native/materials.tsv" "$work/crystal-native/sizes.tsv"
   build-miro:
     runs-on: ubuntu-latest
