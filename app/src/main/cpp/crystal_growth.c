@@ -89,16 +89,29 @@ static bool configure_planes(CrystalGrowth *state) {
     }
     return true;
 }
+/* Equal distances do not mean an empty slot. Retain the multiplicity
+ * and choose a reproducible representative for the normal at a crease. */
+static bool plane_before(GrowthPlane a,GrowthPlane b) {
+    if(a.family!=b.family) return a.family<b.family;
+    if(a.normal.x!=b.normal.x) return a.normal.x<b.normal.x;
+    if(a.normal.y!=b.normal.y) return a.normal.y<b.normal.y;
+    return a.normal.z<b.normal.z;
+}
+#include "crystal_facets.h"
+
 static double radial_limit(const CrystalGrowth *state,GrowthVector direction,double time,int *active,double *next) {
     GrowthVector local=material(&state->law,unit(direction));
     double closest=state->law.seed_radius+state->law.baseline*time;
-    double second=closest; int selected=-1;
+    double second=INFINITY; int selected=-1;
     for(int plane=0;plane<state->plane_count;plane++) {
         double cosine=dot(local,state->planes[plane].normal);
         if(cosine<=1e-12) continue;
         double distance=(state->law.seed_radius+state->planes[plane].speed*time)/cosine;
-        if(distance<closest) { second=closest; closest=distance; selected=plane; }
-        else if(distance<second || second==closest) second=distance;
+        if(distance<closest || (distance==closest && selected>=0 &&
+           plane_before(state->planes[plane],state->planes[selected]))) {
+            second=closest; closest=distance; selected=plane;
+        }
+        else if(distance<second) second=distance;
     }
     if(active) *active=selected;
     if(next) *next=second;
@@ -108,37 +121,26 @@ double growth_front_radius(const CrystalGrowth *state,GrowthVector direction,dou
     if(!state || !finite_vector(direction) || length(direction)<1e-12 || !isfinite(time) || time<0) return NAN;
     return radial_limit(state,direction,time,NULL,NULL);
 }
+bool growth_front_pair(const CrystalGrowth *state,GrowthVector direction,double time,double radii[2]) {
+    if (!state || !radii || !finite_vector(direction) || length(direction)<1e-12 ||
+        !isfinite(time) || time<0 || state->plane_count<1 || state->plane_count>GROWTH_PLANES) return false;
+    radii[0]=radial_limit(state,direction,time,NULL,&radii[1]);
+    return isfinite(radii[0]) && isfinite(radii[1]);
+}
+
+#include "crystal_hopper.h"
+
 static void sample_front(CrystalGrowth *state,const CrystalGrowth *previous) {
+    if (state->law.material==GROWTH_BISMUTH) {
+        hopper_sample(state,previous);
+        return;
+    }
     for(int node=0;node<GROWTH_NODES;node++) {
-        int active=-1; double second;
-        double radius=radial_limit(state,state->direction[node],state->time,&active,&second);
+        int active=-1;
+        double radius=radial_limit(state,state->direction[node],state->time,&active,NULL);
         GrowthVector normal=active<0?state->direction[node]:world(&state->law,state->planes[active].normal);
         state->surface_normal[node]=normal;
         state->normal_speed[node]=active<0?state->law.baseline:state->planes[active].speed;
-        if(state->law.hopper && state->law.material==GROWTH_BISMUTH && previous) {
-            /* Provisional hopper kinetics: edges outrun face centers; unreleased
-             * face advance is retained as credit until a common material-normal
-             * terrace level is reached, or the 48-step ledge memory expires.
-             * Every node still belongs to the same radial sphere complex. */
-            double old=length(previous->position[node]);
-            double edge=exp(-25*fmax(0,second-radius)/fmax(radius,.001));
-            double factor=.58+(.87*edge);
-            double previous_front=radial_limit(previous,state->direction[node],previous->time,NULL,NULL);
-            double proposed=fmin(radius,old+fmax(0,radius-previous_front)*factor+previous->terrace_credit[node]);
-            state->terrace_credit[node]=0; state->ledge_age[node]=0;
-            if(edge<.7 && active>=0) {
-                double cosine=dot(state->direction[node],normal);
-                double height=proposed*cosine;
-                double level=state->law.seed_radius+.08*floor((height-state->law.seed_radius)/.08);
-                double retained=fmax(old,fmin(proposed,level/cosine));
-                unsigned int age=previous->ledge_age[node]+1;
-                if(age<48 && retained<proposed) {
-                    state->terrace_credit[node]=proposed-retained; state->ledge_age[node]=age;
-                    proposed=retained;
-                }
-            }
-            radius=proposed;
-        }
         state->position[node]=scale(state->direction[node],radius);
     }
 }
@@ -146,30 +148,34 @@ bool growth_initialize(CrystalGrowth *output,const GrowthLaw *law,uint64_t seed)
     if(!output || !valid_law(law)) return false;
     CrystalGrowth state={0}; state.law=*law; state.seed=seed;
     if(!configure_planes(&state)) return false;
-    int coordinates[GROWTH_NODES][3],count=0;
-    /* One cubed-sphere seed and one incidence complex for every material.
-     * Coordinates only identify shared grid nodes; mineral geometry is absent. */
-    for(int x=-2;x<=2;x++) for(int y=-2;y<=2;y++) for(int z=-2;z<=2;z++) {
-        if(abs(x)!=2 && abs(y)!=2 && abs(z)!=2) continue;
-        coordinates[count][0]=x; coordinates[count][1]=y; coordinates[count][2]=z;
-        state.direction[count++]=unit((GrowthVector){x,y,z});
-    }
-    int faces=0;
-    for(int axis=0;axis<3;axis++) for(int side=-2;side<=2;side+=4) for(int u=-2;u<2;u++) for(int v=-2;v<2;v++) {
-        int corner[4],du[4]={0,1,1,0},dv[4]={0,0,1,1};
-        for(int c=0;c<4;c++) {
-            int wanted[3]; wanted[axis]=side; wanted[(axis+1)%3]=u+du[c]; wanted[(axis+2)%3]=v+dv[c];
-            corner[c]=-1;
-            for(int n=0;n<count;n++) if(coordinates[n][0]==wanted[0] && coordinates[n][1]==wanted[1] && coordinates[n][2]==wanted[2]) corner[c]=n;
-            if(corner[c]<0) return false;
+    if (state.law.material==GROWTH_BISMUTH) {
+        hopper_seed(&state);
+    } else {
+        int coordinates[GROWTH_NODES][3],count=0;
+        /* Cubed-sphere quadrature for the convex materials.
+         * Coordinates only identify shared grid nodes; mineral geometry is absent. */
+        for(int x=-2;x<=2;x++) for(int y=-2;y<=2;y++) for(int z=-2;z<=2;z++) {
+            if(abs(x)!=2 && abs(y)!=2 && abs(z)!=2) continue;
+            coordinates[count][0]=x; coordinates[count][1]=y; coordinates[count][2]=z;
+            state.direction[count++]=unit((GrowthVector){x,y,z});
         }
-        for(int triangle=0;triangle<2;triangle++) {
-            GrowthFace face={{corner[0],corner[triangle+1],corner[triangle+2]}};
-            if(side<0) { int swap=face.node[1]; face.node[1]=face.node[2]; face.node[2]=swap; }
-            state.face[faces++]=face;
+        int faces=0;
+        for(int axis=0;axis<3;axis++) for(int side=-2;side<=2;side+=4) for(int u=-2;u<2;u++) for(int v=-2;v<2;v++) {
+            int corner[4],du[4]={0,1,1,0},dv[4]={0,0,1,1};
+            for(int c=0;c<4;c++) {
+                int wanted[3]; wanted[axis]=side; wanted[(axis+1)%3]=u+du[c]; wanted[(axis+2)%3]=v+dv[c];
+                corner[c]=-1;
+                for(int n=0;n<count;n++) if(coordinates[n][0]==wanted[0] && coordinates[n][1]==wanted[1] && coordinates[n][2]==wanted[2]) corner[c]=n;
+                if(corner[c]<0) return false;
+            }
+            for(int triangle=0;triangle<2;triangle++) {
+                GrowthFace face={{corner[0],corner[triangle+1],corner[triangle+2]}};
+                if(side<0) { int swap=face.node[1]; face.node[1]=face.node[2]; face.node[2]=swap; }
+                state.face[faces++]=face;
+            }
         }
+        if(count!=GROWTH_NODES || faces!=GROWTH_FACES) return false;
     }
-    if(count!=GROWTH_NODES || faces!=GROWTH_FACES) return false;
     sample_front(&state,NULL);
     if(!growth_validate(&state,NULL)) return false;
     *output=state; return true;
@@ -269,7 +275,8 @@ static void redistribute(CrystalGrowth *next) {
                 double cosine=dot(local,next->planes[plane].normal);
                 if(plane==active || cosine<=1e-8) continue;
                 double distance=(next->law.seed_radius+next->planes[plane].speed*next->time)/cosine;
-                if(distance<competing_radius) { competing_radius=distance; competitor=plane; }
+                if(distance<competing_radius || (distance==competing_radius && competitor>=0 &&
+                   plane_before(next->planes[plane],next->planes[competitor]))) { competing_radius=distance; competitor=plane; }
             }
             if(competitor>=0) {
                 GrowthVector first_normal=world(&next->law,next->planes[active].normal);
@@ -320,8 +327,10 @@ bool growth_step(CrystalGrowth *state,double delta_time) {
     if(state->paused || delta_time==0) return true;
     CrystalGrowth candidate=*state;
     candidate.time+=delta_time; candidate.steps++;
-    redistribute(&candidate);
-    if(candidate.steps%64==0) improve_one_edge(&candidate);
+    if(candidate.law.material!=GROWTH_BISMUTH && !conform_to_facets(&candidate)) {
+        redistribute(&candidate);
+        if(candidate.steps%64==0) improve_one_edge(&candidate);
+    }
     sample_front(&candidate,state);
     if(!growth_validate(&candidate,NULL)) {
         /* Reject only the proposed remeshing when it degenerates. The exact
@@ -369,7 +378,13 @@ bool growth_load(FILE *file,CrystalGrowth *state) {
         GrowthVector *d=&candidate.direction[n],*p=&candidate.position[n],*normal=&candidate.surface_normal[n];
         if(fscanf(file,"%lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %lf %u",&d->x,&d->y,&d->z,&p->x,&p->y,&p->z,&normal->x,&normal->y,&normal->z,&candidate.normal_speed[n],&candidate.terrace_credit[n],&candidate.ledge_age[n])!=12) return false;
     }
-    for(int f=0;f<GROWTH_FACES;f++) if(fscanf(file,"%d %d %d",&candidate.face[f].node[0],&candidate.face[f].node[1],&candidate.face[f].node[2])!=3) return false;
+    for(int f=0;f<GROWTH_FACES;f++) {
+        GrowthFace face;
+        if(fscanf(file,"%d %d %d",&face.node[0],&face.node[1],&face.node[2])!=3) return false;
+        /* Ledge memory refers to specific control volumes on the basal caps. */
+        if(law.material==GROWTH_BISMUTH && memcmp(face.node,candidate.face[f].node,sizeof(face.node))) return false;
+        candidate.face[f]=face;
+    }
     if(!growth_validate(&candidate,NULL)) return false;
     *state=candidate; return true;
 }

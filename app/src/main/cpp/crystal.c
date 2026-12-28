@@ -9,7 +9,7 @@
 #include "raylib.h"
 #include "raymath.h"
 #include "rlgl.h"
-#include "diagnostic_state.h"
+#include "crystal_viewer.h"
 #include "crystal_model.h"
 #include "crystal_render.h"
 #include "crystal_growth.h"
@@ -19,14 +19,13 @@
 #include <unistd.h>
 #include <GLES2/gl2.h>
 #include <android/log.h>
+#include <android/input.h>
 #include <android_native_app_glue.h>
 extern struct android_app *GetAndroidApp(void);
 extern FILE *__real_fopen(const char *path,const char *mode);
 #endif
 
-#include "lua.h"
-#include "lauxlib.h"
-#include "lualib.h"
+#include "crystal_preset.h"
 
 #ifndef CRYSTAL_KIND
 #define CRYSTAL_KIND 0
@@ -52,17 +51,56 @@ extern FILE *__real_fopen(const char *path,const char *mode);
 #define CRYSTAL_PACKAGE_ID "UNKNOWN"
 #endif
 
-static Color tint = { 220, 232, 245, 255 };
-static float auto_spin = 0.0f;
 #if defined(__ANDROID__)
+/* Preserve legacy Bismuth bytes. Its old cubed-sphere indices cannot
+ * identify the new polar deposition cells. Other checkpoints stay valid. */
+#define GROWTH_STATE_FILE ((GrowthMaterial)CRYSTAL_KIND==GROWTH_BISMUTH ? "crystal-basal.state" : "crystal-growth.state")
 static CrystalGrowth *persistent_growth;
 static bool *persistent_user_pause;
 static void (*previous_android_command)(struct android_app *,int32_t);
+static int32_t (*previous_android_input)(struct android_app *,AInputEvent *);
+static bool suspended;
+static ViewInput pending[64];
+static int pending_count;
+static void cancel_inputs(void) {
+    pending[0]=(ViewInput){.phase=VIEW_CANCEL};
+    pending_count=1;
+}
+/* Raylib polls the Android queue at EndDrawing. Capture each transition,
+   including DOWN and UP in the same frame, after raylib maps coordinates. */
+static int32_t crystal_android_input(struct android_app *app,AInputEvent *event) {
+    int32_t result=previous_android_input ? previous_android_input(app,event) : 0;
+    if(AInputEvent_getType(event)!=AINPUT_EVENT_TYPE_MOTION ||
+       !(AInputEvent_getSource(event)&AINPUT_SOURCE_CLASS_POINTER)) return result;
+    int action=AMotionEvent_getAction(event)&AMOTION_EVENT_ACTION_MASK;
+    if(suspended || action==AMOTION_EVENT_ACTION_CANCEL || pending_count==64) {
+        cancel_inputs();
+        return result;
+    }
+    if(action!=AMOTION_EVENT_ACTION_DOWN && action!=AMOTION_EVENT_ACTION_UP &&
+       action!=AMOTION_EVENT_ACTION_POINTER_DOWN && action!=AMOTION_EVENT_ACTION_POINTER_UP &&
+       action!=AMOTION_EVENT_ACTION_MOVE) return result;
+    int count=GetTouchPointCount();
+    ViewInput input={.phase=VIEW_MOVE,.count=count,.id=-1,.other=-1};
+    if(action==AMOTION_EVENT_ACTION_DOWN) input.phase=VIEW_DOWN;
+    if(action==AMOTION_EVENT_ACTION_UP) {
+        input.phase=VIEW_UP;
+        input.id=AMotionEvent_getPointerId(event,0);
+        /* The pinned backend retains the last mapped position on ACTION_UP. */
+        input.position=GetTouchPosition(0);
+    } else if(count>0) {
+        input.id=GetTouchPointId(0);
+        input.position=GetTouchPosition(0);
+    }
+    if(count>1) { input.other=GetTouchPointId(1); input.second=GetTouchPosition(1); }
+    pending[pending_count++]=input;
+    return result;
+}
 static bool checkpoint_growth(struct android_app *app) {
     if(!persistent_growth || !app || !app->activity || !app->activity->internalDataPath) return false;
     char temporary[4096],destination[4096];
-    int first=snprintf(temporary,sizeof(temporary),"%s/crystal-growth.state.tmp",app->activity->internalDataPath);
-    int second=snprintf(destination,sizeof(destination),"%s/crystal-growth.state",app->activity->internalDataPath);
+    int first=snprintf(temporary,sizeof(temporary),"%s/%s.tmp",app->activity->internalDataPath,GROWTH_STATE_FILE);
+    int second=snprintf(destination,sizeof(destination),"%s/%s",app->activity->internalDataPath,GROWTH_STATE_FILE);
     if(first<0 || second<0 || (size_t)first>=sizeof(temporary) || (size_t)second>=sizeof(destination)) return false;
     CrystalGrowth checkpoint=*persistent_growth;
     if(persistent_user_pause) checkpoint.paused=*persistent_user_pause;
@@ -75,14 +113,18 @@ static bool checkpoint_growth(struct android_app *app) {
     remove(temporary); return false;
 }
 static void crystal_android_command(struct android_app *app,int32_t command) {
+    if(command==APP_CMD_PAUSE || command==APP_CMD_STOP) suspended=true;
+    if(command==APP_CMD_RESUME) suspended=false;
+    if(suspended || command==APP_CMD_LOST_FOCUS) cancel_inputs();
     if(command==APP_CMD_SAVE_STATE || command==APP_CMD_PAUSE || command==APP_CMD_LOST_FOCUS || command==APP_CMD_STOP)
         if(!checkpoint_growth(app)) __android_log_write(ANDROID_LOG_ERROR,"CrystalState","simulation checkpoint failed; previous checkpoint retained");
     if(previous_android_command) previous_android_command(app,command);
 }
 static void restore_growth(CrystalGrowth *growth) {
     struct android_app *app=GetAndroidApp();
+    if(!app || !app->activity || !app->activity->internalDataPath) return;
     char path[4096];
-    int size=snprintf(path,sizeof(path),"%s/crystal-growth.state",app->activity->internalDataPath);
+    int size=snprintf(path,sizeof(path),"%s/%s",app->activity->internalDataPath,GROWTH_STATE_FILE);
     if(size<0 || (size_t)size>=sizeof(path)) return;
     FILE *file=__real_fopen(path,"r");
     if(!file) return;
@@ -92,24 +134,6 @@ static void restore_growth(CrystalGrowth *growth) {
     else __android_log_write(ANDROID_LOG_ERROR,"CrystalState","checkpoint rejected; seed retained");
 }
 #endif
-
-static int lua_set_color(lua_State *L) {
-    double r = luaL_checknumber(L, 1);
-    double g = luaL_checknumber(L, 2);
-    double b = luaL_checknumber(L, 3);
-    double a = luaL_optnumber(L, 4, 1.0);
-    if (r < 0) r = 0; if (r > 1) r = 1;
-    if (g < 0) g = 0; if (g > 1) g = 1;
-    if (b < 0) b = 0; if (b > 1) b = 1;
-    if (a < 0) a = 0; if (a > 1) a = 1;
-    tint = (Color){
-        (unsigned char)(r*255.0),
-        (unsigned char)(g*255.0),
-        (unsigned char)(b*255.0),
-        (unsigned char)(a*255.0)
-    };
-    return 0;
-}
 
 static void json_safe(const char *input, char *output, size_t capacity) {
     size_t used=0;
@@ -138,56 +162,19 @@ static void process_session(char *output, size_t capacity) {
 #endif
 }
 
-static int lua_set_spin(lua_State *L) {
-    auto_spin = (float)luaL_checknumber(L, 1);
-    return 0;
-}
-
-static void configure_with_lua(void) {
-    lua_State *L = luaL_newstate();
-    if (!L) return;
-    luaL_openlibs(L);
-
-    lua_newtable(L);
-    lua_pushcfunction(L, lua_set_color);
-    lua_setfield(L, -2, "set_color");
-    lua_pushcfunction(L, lua_set_spin);
-    lua_setfield(L, -2, "set_auto_spin");
-    lua_setglobal(L, "crystal");
-
-#if CRYSTAL_KIND == 0
-    const char *script =
-        "crystal.set_color(0.72, 0.88, 1.00, 1.0)\n"
-        "crystal.set_auto_spin(0.10)\n";
-#elif CRYSTAL_KIND == 1
-    const char *script =
-        "crystal.set_color(0.82, 0.72, 0.96, 1.0)\n"
-        "crystal.set_auto_spin(0.08)\n";
-#else
-    const char *script =
-        "crystal.set_color(0.88, 0.55, 0.30, 1.0)\n"
-        "crystal.set_auto_spin(0.06)\n";
-#endif
-
-    if (luaL_dostring(L, script) != LUA_OK) {
-        TraceLog(LOG_WARNING, "Crystal Lua config failed: %s", lua_tostring(L, -1));
-    }
-    lua_close(L);
-}
-
-static float fit_distance(float radius,int width,int height,float field_of_view) {
-    float vertical=field_of_view*DEG2RAD/2;
-    float horizontal=atanf(tanf(vertical)*(float)width/(float)(height>0?height:1));
-    return 1.15f*radius/sinf(fminf(vertical,horizontal));
-}
-
 #if !defined(CRYSTAL_HOST_TEST)
 int main(void) {
     SetConfigFlags(FLAG_VSYNC_HINT);
     InitWindow(576, 1152, CRYSTAL_TITLE);
     SetTargetFPS(60);
 
-    configure_with_lua();
+    CrystalPreset preset;
+    if(!crystal_preset(CRYSTAL_KIND,crystal_recipe[CRYSTAL_KIND],&preset)) {
+        TraceLog(LOG_ERROR,"Invalid Crystal material preset");
+        CloseWindow(); return 2;
+    }
+    Color tint=preset.color;
+    float auto_spin=preset.spin;
     char launchSession[96];
     process_session(launchSession, sizeof(launchSession));
     rlSetClipPlanes(RL_CULL_DISTANCE_NEAR, RL_CULL_DISTANCE_FAR);
@@ -207,12 +194,11 @@ int main(void) {
     json_safe(glVersion, safeVersion, sizeof(safeVersion));
 
 #if CRYSTAL_EMULATOR_TEST
-    auto_spin = 0.0f;
     TraceLog(LOG_INFO, "Crystal: emulator diagnostics enabled");
 #endif
 
     CrystalGrowth growth;
-    GrowthLaw law=growth_default_law((GrowthMaterial)CRYSTAL_KIND);
+    GrowthLaw law=preset.law;
     if(!growth_initialize(&growth,&law,1)) { CloseWindow(); return 2; }
 #if defined(__ANDROID__)
     restore_growth(&growth);
@@ -247,124 +233,78 @@ int main(void) {
     const float material_color[4]={tint.r/255.0f,tint.g/255.0f,tint.b/255.0f,tint.a/255.0f};
     SetShaderValue(facet_shader,color_uniform,material_color,SHADER_UNIFORM_VEC4);
 
-    Camera3D camera = {0};
-    camera.position = (Vector3){ 4.3f, 3.2f, 5.4f };
-    camera.target = (Vector3){ 0.0f, 0.0f, 0.0f };
-    camera.up = (Vector3){ 0.0f, 1.0f, 0.0f };
-    camera.fovy = 43.0f;
-    camera.projection = CAMERA_PERSPECTIVE;
-
-    float pitch = -0.18f;
-    float yaw = 0.55f;
-    int renderMode = 2;  // 0 = solid, 1 = net edges, 2 = both
-    bool pointerWasDown = false;
-    bool pointerConsumed = false;
-    Vector2 previousPointer = {0};
-    CrystalZoom zoom;
-    crystal_zoom_reset(&zoom);
-    bool frozen = CRYSTAL_EMULATOR_TEST || growth.paused;
-    bool showGrid = false;
-    bool xrayEdges = false;
+    CrystalViewer view={.mode=2,.paused=CRYSTAL_EMULATOR_TEST || growth.paused,
+                        .spinning=!CRYSTAL_EMULATOR_TEST,.show_past=true};
+    GrowthMetrics growth_metrics={0};
+    growth_validate(&growth,&growth_metrics);
+    viewer_seed(&view,(float)growth_metrics.maximum_radius,GetScreenWidth(),GetScreenHeight());
+    CrystalPast past={0};
+    viewer_remember(&past,&net,growth.steps);
     double simulation_accumulator=0;
     bool growth_error=false;
-    bool automatic_fit=true;
-    double clip_far=RL_CULL_DISTANCE_FAR;
     unsigned long frame=0;
     int lastTouch=-1, lastMode=-1;
     float lastDistance=-1.0f;
-    Vector3 cameraDirection = Vector3Normalize(Vector3Subtract(camera.position, camera.target));
 #if defined(__ANDROID__)
-    persistent_growth=&growth; persistent_user_pause=&frozen;
+    persistent_growth=&growth; persistent_user_pause=&view.paused;
     struct android_app *android_app=GetAndroidApp();
     previous_android_command=android_app->onAppCmd;
+    previous_android_input=android_app->onInputEvent;
+    suspended=false;
+    pending_count=0;
     android_app->onAppCmd=crystal_android_command;
+    android_app->onInputEvent=crystal_android_input;
+#else
+    int previous_count=0;
+    Vector2 previous_pointer={0};
+    int previous_id=-1;
 #endif
 
     while (!WindowShouldClose()) {
-        int sw = GetScreenWidth();
-        int sh = GetScreenHeight();
-        Rectangle resetRect = { 20.0f, (float)sh - 92.0f, 150.0f, 58.0f };
-        Rectangle wireRect = { (float)sw - 170.0f, (float)sh - 92.0f, 150.0f, 58.0f };
-        Rectangle zoomInRect = {20.0f, (float)sh-164.0f, 76.0f, 52.0f};
-        Rectangle zoomOutRect = {108.0f, (float)sh-164.0f, 76.0f, 52.0f};
-        Rectangle freezeRect = {196.0f, (float)sh-164.0f, 104.0f, 52.0f};
-        Rectangle gridRect = {312.0f, (float)sh-164.0f, 100.0f, 52.0f};
-        Rectangle depthRect = {424.0f, (float)sh-164.0f, 130.0f, 52.0f};
-
-        int touchCount = GetTouchPointCount();
+        int sw=GetScreenWidth(),sh=GetScreenHeight();
+        int touchCount=GetTouchPointCount();
         int observedPointer0=touchCount>0?GetTouchPointId(0):-1;
         int observedPointer1=touchCount>1?GetTouchPointId(1):-1;
-        bool pointerDown = false;
-        Vector2 pointer = {0};
-
-        if (touchCount >= 2) {
-            automatic_fit=false;
-            Vector2 firstTouch = GetTouchPosition(0);
-            Vector2 secondTouch = GetTouchPosition(1);
-            float pinchDistance = Vector2Distance(firstTouch, secondTouch);
-
-            crystal_zoom_touches(&zoom, touchCount, GetTouchPointId(0), GetTouchPointId(1), pinchDistance);
-            pointerWasDown = false;
-            pointerConsumed = false;
-        } else {
-            if (zoom.pinching) {
-                pointerWasDown = false;
-                pointerConsumed = false;
-            }
-            crystal_zoom_touches(&zoom, touchCount, -1, -1, 0.0f);
-
-            if (touchCount == 1) {
-                pointerDown = true;
-                pointer = GetTouchPosition(0);
-            } else if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
-                pointerDown = true;
-                pointer = GetMousePosition();
-            }
-
-            if (pointerDown && !pointerWasDown) {
-                pointerConsumed = false;
-                if (CheckCollisionPointRec(pointer, resetRect)) {
-                    pitch = -0.18f;
-                    yaw = 0.55f;
-                    crystal_zoom_reset(&zoom);
-                    automatic_fit=true;
-                    GrowthMetrics bounds; growth_validate(&growth,&bounds);
-                    crystal_zoom_apply(&zoom,fit_distance((float)bounds.maximum_radius,sw,sh,camera.fovy));
-                    pointerConsumed = true;
-                } else if (CheckCollisionPointRec(pointer, wireRect)) {
-                    renderMode = (renderMode + 1) % 3;
-                    pointerConsumed = true;
-                } else if (CheckCollisionPointRec(pointer, zoomInRect)) {
-                    automatic_fit=false;
-                    crystal_zoom_apply(&zoom, zoom.distance/1.25f); pointerConsumed=true;
-                } else if (CheckCollisionPointRec(pointer, zoomOutRect)) {
-                    automatic_fit=false;
-                    crystal_zoom_apply(&zoom, zoom.distance*1.25f); pointerConsumed=true;
-                } else if (CheckCollisionPointRec(pointer, freezeRect)) {
-                    frozen=!frozen; pointerConsumed=true;
+        bool focused=IsWindowFocused();
 #if defined(__ANDROID__)
-                    checkpoint_growth(android_app);
-#endif
-                } else if (CheckCollisionPointRec(pointer, gridRect)) {
-                    if(!growth_initialize(&growth,&law,1)) growth_error=true;
-                    simulation_accumulator=0; pointerConsumed=true;
-                } else if (CheckCollisionPointRec(pointer, depthRect)) {
-                    xrayEdges=!xrayEdges; pointerConsumed=true;
-                }
-                previousPointer = pointer;
-            } else if (pointerDown && pointerWasDown && !pointerConsumed) {
-                Vector2 delta = Vector2Subtract(pointer, previousPointer);
-                yaw += delta.x * 0.010f;
-                pitch += delta.y * 0.010f;
-                pitch = Clamp(pitch, -1.45f, 1.45f);
-                previousPointer = pointer;
-            }
-
-            pointerWasDown = pointerDown;
-            if (!pointerDown) pointerConsumed = false;
+        focused=focused && !suspended;
+        if(!focused) cancel_inputs();
+#else
+        bool mouse=!touchCount && IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+        int count=mouse?1:touchCount;
+        ViewInput input={.phase=VIEW_MOVE,.count=count,.id=mouse?0:observedPointer0,
+                         .other=observedPointer1,.position=mouse?GetMousePosition():GetTouchPosition(0)};
+        if(count>1) input.second=GetTouchPosition(1);
+        if(!focused) input.phase=VIEW_CANCEL;
+        else if(count && !previous_count) input.phase=VIEW_DOWN;
+        else if(!count && previous_count) {
+            input.phase=VIEW_UP; input.position=previous_pointer; input.id=previous_id;
         }
-
-        growth.paused=frozen || !IsWindowFocused();
+        ViewInput pending[]={input};
+        int pending_count=(count || previous_count || !focused)?1:0;
+        previous_count=count; previous_pointer=input.position; previous_id=input.id;
+#endif
+        bool changed=false;
+        for(int i=0;i<pending_count;i++) {
+            ViewAction action=viewer_input(&view,pending[i],sw,sh);
+            if(action==NO_ACTION) continue;
+            changed=true;
+            if(action==NEW_SEED) {
+                growth_error=!growth_initialize(&growth,&law,1);
+                if(growth_error) continue;
+                simulation_accumulator=0;
+                viewer_seed(&view,(float)law.seed_radius,sw,sh);
+                past.valid=false;
+                if(growth_surface(&growth,&net)) viewer_remember(&past,&net,growth.steps);
+                else growth_error=true;
+            }
+#if defined(__ANDROID__)
+            if((action==PAUSE_GROWTH || action==NEW_SEED) && !checkpoint_growth(android_app))
+                __android_log_write(ANDROID_LOG_ERROR,"CrystalState","failed to save control change");
+#endif
+        }
+        pending_count=0;
+        growth.paused=view.paused || !focused;
         if(!growth.paused && !growth_error) {
             simulation_accumulator+=fmin((double)GetFrameTime(),.08);
             for(int budget=0;budget<4 && simulation_accumulator>=.02;budget++) {
@@ -374,24 +314,26 @@ int main(void) {
         }
         CrystalSurface updated;
         if(!growth_surface(&growth,&updated) || !update_raylib_mesh(&model.meshes[0],&updated)) growth_error=true;
-        else { net=updated; edge_count=collect_boundary_edges(&net,edges); if(edge_count<0) growth_error=true; }
-        GrowthMetrics growth_metrics; growth_validate(&growth,&growth_metrics);
-        /* Grow visibly at a fixed camera distance; expand the fit only when the
-         * front would leave the viewport. User zoom remains available. */
-        float fit=fit_distance((float)growth_metrics.maximum_radius,sw,sh,camera.fovy);
-        zoom.minimum=.05f; zoom.maximum=fmaxf(18,fit*8);
-        if(automatic_fit && fit>zoom.distance) crystal_zoom_apply(&zoom,fit);
-        clip_far=fmax((double)RL_CULL_DISTANCE_FAR,zoom.distance+2*growth_metrics.maximum_radius);
+        else {
+            net=updated;
+            edge_count=view.show_all?collect_net_edges(&net,edges):collect_boundary_edges(&net,edges);
+            if(edge_count<0) growth_error=true;
+            viewer_remember(&past,&net,growth.steps);
+        }
+        if(!growth_validate(&growth,&growth_metrics)) growth_error=true;
+        viewer_bounds(&view,(float)growth_metrics.maximum_radius,sw,sh);
+        CrystalZoom zoom=view.zoom;
+        int renderMode=view.mode;
+        bool xrayEdges=view.xray;
+        double clip_far=fmax((double)RL_CULL_DISTANCE_FAR,zoom.distance+2*growth_metrics.maximum_radius);
         rlSetClipPlanes(RL_CULL_DISTANCE_NEAR,clip_far);
-        if (!frozen) yaw += auto_spin * GetFrameTime();
-        model.transform = MatrixMultiply(MatrixRotateX(pitch), MatrixRotateY(yaw));
-        camera.position = Vector3Add(camera.target, Vector3Scale(cameraDirection, zoom.distance));
-
+        model.transform=viewer_pose(&view,focused,auto_spin,GetFrameTime());
+        Camera3D camera=viewer_camera(&view);
+        bool comparing=view.show_past && past.valid && past.outline_step<growth.steps && !growth_error;
         BeginDrawing();
         ClearBackground((Color){ 18, 20, 25, 255 });
 
         BeginMode3D(camera);
-        if (showGrid) DrawGrid(12, 0.5f);
         /* Occluded edges need the surface in the depth buffer even when its
          * pigment is hidden. Otherwise NET mode accidentally becomes x-ray. */
         if ((renderMode != 1 || !xrayEdges) && !growth_error) {
@@ -406,15 +348,12 @@ int main(void) {
             if(depth_only) rlColorMask(true,true,true,true);
         }
         if (renderMode != 0 && !growth_error) {
-            // Flush before changing state: deferred triangles/lines otherwise
-            // inherit the depth state at flush, rather than at submission.
-            rlDrawRenderBatchActive();
-            if (xrayEdges) rlDisableDepthTest();
-            rlSetLineWidth(2.0f);
-            draw_net_edges(&net, edges, edge_count, model.transform, (Color){ 245, 248, 252, 255 });
-            rlSetLineWidth(1.0f);
-            rlDrawRenderBatchActive();
-            if (xrayEdges) rlEnableDepthTest();
+            viewer_lines(&net,edges,edge_count,model.transform,(Color){245,248,252,255},xrayEdges);
+        }
+        if(comparing) {
+            CrystalEdge contour[MAX_NET_EDGES];
+            int count=viewer_contour(&past.outline,model.transform,camera,contour);
+            viewer_lines(&past.outline,contour,count,model.transform,ORANGE,true);
         }
         EndMode3D();
 
@@ -426,45 +365,31 @@ int main(void) {
                  zoom.distance, zoom.minimum, zoom.maximum,
                  (double)RL_CULL_DISTANCE_NEAR, clip_far), 20, 88, 16, LIGHTGRAY);
         DrawText(TextFormat("touch %d ids %d/%d span %.1f zoom %.3f %s",
-                 touchCount, zoom.first, zoom.second, zoom.span, zoom.applied,
-                 frozen ? "FROZEN" : "SPIN"), 20, 110, 16, LIGHTGRAY);
+                 touchCount, observedPointer0, observedPointer1, zoom.span, zoom.applied,
+                 view.spinning ? "SPIN" : "STILL"), 20, 110, 16, LIGHTGRAY);
         DrawText(TextFormat("geometry %s: %d nodes %d facets %d triangles %d edges",
                  growth_error?"REJECTED":"OK",net.net.node_count, net.net.facet_count, mesh.triangleCount, edge_count), 20, 132, 14, growth_error?RED:LIGHTGRAY);
         DrawText(TextFormat("%s / %s", glVendor, glRenderer), 20, 152, 12, LIGHTGRAY);
         DrawText(TextFormat("growth %s  step %llu  t %.2f  volume %.3f",
                  growth_error?"REJECTED":growth.paused?"PAUSED":"RUNNING",(unsigned long long)growth.steps,growth.time,growth_metrics.volume),20,174,16,growth_error?RED:LIME);
 
-        DrawRectangleRec(resetRect, Fade(DARKGRAY, 0.92f));
-        DrawRectangleLinesEx(resetRect, 2.0f, GRAY);
-        DrawText("FIT", (int)resetRect.x + 31, (int)resetRect.y + 18, 20, RAYWHITE);
-
-        DrawRectangleRec(wireRect, Fade(DARKGRAY, 0.92f));
-        DrawRectangleLinesEx(wireRect, 2.0f, GRAY);
-        const char *viewLabel = (renderMode == 0) ? "SOLID" : (renderMode == 1) ? "NET" : "BOTH";
-        DrawText(viewLabel, (int)wireRect.x + 42, (int)wireRect.y + 18, 18, RAYWHITE);
-
-        DrawRectangleRec(zoomInRect, DARKGRAY); DrawText("+", 48, sh-152, 24, RAYWHITE);
-        DrawRectangleRec(zoomOutRect, DARKGRAY); DrawText("-", 136, sh-152, 24, RAYWHITE);
-        DrawRectangleRec(freezeRect, DARKGRAY); DrawText(frozen ? "RESUME" : "PAUSE", 204, sh-146, 16, RAYWHITE);
-        DrawRectangleRec(gridRect, DARKGRAY); DrawText("SEED", 326, sh-146, 16, RAYWHITE);
-        DrawRectangleRec(depthRect, DARKGRAY); DrawText(xrayEdges ? "X-RAY" : "OCCLUDED", 432, sh-146, 14, RAYWHITE);
-        DrawText("drag: rotate   pinch / +/-: zoom", 20, sh - 190, 17, LIGHTGRAY);
-
-#if CRYSTAL_EMULATOR_TEST
-        DrawRectangle(0, 88, sw, 94, Fade(BLACK, 0.60f));
-        DrawText(TextFormat("CI diag: kind=%d nodes=%d facets=%d edges=%d",
-                            CRYSTAL_KIND, net.net.node_count, net.net.facet_count, edge_count),
-                 20, 96, 16, LIME);
-        DrawText(TextFormat("mode=%s yaw=%.3f pitch=%.3f dist=%.3f",
-                            viewLabel, yaw, pitch, zoom.distance),
-                 20, 122, 16, LIME);
-        DrawText(TextFormat("screen=%dx%d projection=perspective", sw, sh),
-                 20, 148, 16, LIME);
-#endif
-
+        const char *viewLabel=renderMode==0?"SOLID":renderMode==1?"NET":"BOTH";
+        const char *labels[VIEW_ACTION_COUNT]={"","+","-",view.paused?"RESUME":"PAUSE","SEED",
+            xrayEdges?"X-RAY":"OCCLUDED","FIT",view.spinning?"STOP SPIN":"SPIN",
+            view.show_past?"PAST ON":"PAST OFF",view.show_all?"ALL EDGES":"FACETS",viewLabel};
+        for(int i=CLOSER;i<VIEW_ACTION_COUNT;i++) {
+            Rectangle r=viewer_button((ViewAction)i,sw,sh);
+            int size=i<=FARTHER?24:15;
+            DrawRectangleRec(r,(int)view.armed==i?DARKBLUE:DARKGRAY);
+            int x=(int)(r.x+(r.width-MeasureText(labels[i],size))/2);
+            DrawText(labels[i],x,(int)(r.y+(r.height-size)/2),size,RAYWHITE);
+        }
+        DrawText("Drag to rotate    Pinch or +/- to zoom",20,sh-192,16,LIGHTGRAY);
+        if(comparing) DrawText(TextFormat("Orange outline at step %llu",
+            (unsigned long long)past.outline_step),20,sh-217,17,ORANGE);
         EndDrawing();
         frame++;
-        if (touchCount != lastTouch || renderMode != lastMode ||
+        if (changed || touchCount != lastTouch || renderMode != lastMode ||
             fabsf(zoom.distance-lastDistance)>0.001f || frame%60==0) {
             char snapshot[4096];
             snprintf(snapshot, sizeof(snapshot),
@@ -477,14 +402,17 @@ int main(void) {
                 "\"camera_max\":\"%.3f\",\"clip_near\":\"%.3f\",\"clip_far\":\"%.3f\","
                 "\"touch_count\":\"%d\",\"pointer_ids\":\"%d,%d\",\"pinch_span\":\"%.5f\","
                 "\"applied_zoom\":\"%.5f\",\"requested_distance\":\"%.5f\",\"yaw\":\"%.5f\","
-                "\"pitch\":\"%.5f\",\"frozen\":\"%d\",\"render_mode\":\"%d\",\"xray\":\"%d\"}",
+                "\"pitch\":\"%.5f\",\"frozen\":\"%d\",\"render_mode\":\"%d\",\"xray\":\"%d\","
+                "\"spinning\":\"%d\",\"all_edges\":\"%d\",\"past_visible\":\"%d\","
+                "\"past_step\":\"%llu\",\"frame\":\"%lu\"}",
                 CRYSTAL_SOURCE_COMMIT, CRYSTAL_PACKAGE_ID, launchSession, frame, sw, sh,
                 safeVendor, safeRenderer, safeVersion, growth_error?"FAIL":"PASS",
                 (unsigned long long)growth.steps,growth.time,growth_metrics.volume,growth.paused,
                 zoom.distance, zoom.minimum, zoom.maximum,
                 (double)RL_CULL_DISTANCE_NEAR, clip_far, touchCount,
-                observedPointer0, observedPointer1, zoom.span, zoom.applied, zoom.requested, yaw, pitch,
-                frozen, renderMode, xrayEdges);
+                observedPointer0, observedPointer1, zoom.span, zoom.applied, zoom.requested, view.yaw, view.pitch,
+                view.paused, renderMode, xrayEdges, view.spinning, view.show_all, comparing,
+                (unsigned long long)past.outline_step,frame);
 #if defined(__ANDROID__)
             __android_log_write(ANDROID_LOG_INFO, "CrystalState", snapshot);
 #else
@@ -497,6 +425,7 @@ int main(void) {
 #if defined(__ANDROID__)
     checkpoint_growth(android_app);
     android_app->onAppCmd=previous_android_command;
+    android_app->onInputEvent=previous_android_input;
     persistent_growth=NULL; persistent_user_pause=NULL;
 #endif
     UnloadModel(model);

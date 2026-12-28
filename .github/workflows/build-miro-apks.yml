@@ -1,11 +1,41 @@
-name: Qualified MIRO Crystal producer prerequisite
+name: Crystal growth and qualified MIRO producer
 on:
   pull_request:
-    branches: [main]
+    branches: [crystal]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  host-geometry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: functorial-games/raylib
+          ref: dbc56a87da87d973a9c5baa4e7438a9d20121d28
+          path: .raylib
+          persist-credentials: false
+      - name: Acquire pinned observer runtime
+        uses: isomorphisms/ai-ci/.github/actions/android-observer-grease@1231e751431a924376be8873466dd3685ee0f9a5
+      - name: Run geometry, camera and mutation tests plus ARM64 syntax checks
+        shell: ${{ github.workspace }}/.android-observer-tools/runtime/.build/grease/bin/grease {0}
+        env:
+          CRYSTAL_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu -o pipefail
+          var expected = ENV.CRYSTAL_HEAD
+          var grease = ENV.GREASE
+          test $(/usr/bin/git rev-parse HEAD) = "$expected"
+          var sdk = ENV.ANDROID_HOME
+          var work = ENV.RUNNER_TEMP
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.2.12479018'
+          /usr/bin/curl --fail --location --retry 3 -o "$work/lua.tar.gz" https://www.lua.org/ftp/lua-5.4.8.tar.gz
+          /usr/bin/env ANDROID_NDK_ROOT="$sdk/ndk/27.2.12479018" "$grease" tests/run-host.ysh "$work/crystal-host" .raylib "$work/lua.tar.gz"
   build-miro:
     runs-on: ubuntu-latest
     timeout-minutes: 35

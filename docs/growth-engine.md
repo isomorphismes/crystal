@@ -1,3 +1,93 @@
+# Crystal growth and inspection
+
+## December revision
+
+A standalone Lua preset selects a validated law, color and spin for each package.
+A mismatched material is an error. The C law owns the numerical speeds. They are
+provisional gameplay parameters. The TOML sketches are design references.
+
+The simulation retains 98 samples on a closed surface with 288 edges and
+192 triangles. Samples are quadrature points. A numerical index can move to
+a different part of a convex surface after remeshing. Do not use it as a
+persistent material label in Flower.
+
+### Geometry
+
+During nucleation, ray intersections with moving material planes and the
+spherical cap determine the radius. Two distinct supports at equal distance
+occupy both slots of the nearest-pair calculation. A fixed ordering of family
+and normal components selects a normal for exact ties. The permutation test
+compares the whole sequence with reversed storage and checks the two distances
+against a separately sorted list.
+
+For Halite, Quartz and Pyrite, the sampler clips each moving support plane
+against all the others in material coordinates. When the sphere no longer cuts
+the resulting solid, coincident corners are shared and each polygon is
+triangulated within its own plane. Bisection splits both incident triangles of
+each selected long edge until all 98 samples have been assigned. Radii are
+then evaluated by the same growth law. A still-active spherical cap, unresolved
+sliver or over-budget arrangement retains radial sampling. The exact polyhedral
+tests apply to the fully faceted cases. Early curved regions remain approximate.
+
+Bismuth uses a separate quadrature on the same closed triangular surface type.
+It follows the two basal planes and their changing lateral extent. For each
+azimuth, the other supports bound the width of the face. Six sectors resolve
+three alternating short and long radial spans. Three annular cells on each cap
+integrate a deposition rate increasing from center to rim. Unreleased advance
+is measured along the basal normal. A new layer costs 0.08 units and residual
+credit is released after at most 48 steps. The same incidence and sample rays
+also run with hopper kinetics off. Six azimuths give coarse side faces, and the
+three-cell sampling limits how many simultaneous ledges can be resolved.
+No measured A7 bond energies or atomic structure are inferred.
+
+Old Bismuth checkpoints refer to a different set of cells. The revised Android
+app leaves the old file intact and starts a new Bismuth history in
+`crystal-basal.state`. The other three materials keep their original state path.
+
+### Viewer
+
+The orange contour is a previous surface under the current rotation and
+projection. The first comparison starts after two sample intervals. As the
+crystal grows the interval increases to keep the size change legible while
+automatic fit backs away. The contour history uses two bounded snapshots and
+is rebuilt after restoring a checkpoint. SPIN is independent of PAUSE.
+FIT frames the current specimen. SEED restarts at the launch framing and
+preserves pause. Buttons activate on an uninterrupted press and release.
+A pinch, cancellation or loss of focus disarms them. FACETS filters internal
+subdivision lines. ALL EDGES exposes the sampling network. The line batch is
+flushed before restoring width and depth state.
+
+### Verification
+
+The [host runner](../tests/run-host.ysh) checks the NDK and dependency pins.
+The [workflow](../.github/workflows/build-miro-apks.yml) runs the source tests
+separately from the registered Android producer. The tests exercise
+
+- [material surfaces](../tests/material_surface.c) using independently computed
+  Quartz radii and areas of signed Halite and Pyrite faces
+- [ridge coverage](../tests/growth_render.c) under normal redistribution and an
+  ideal control, including gaps and overlapping segments
+- [terraces](../tests/hopper.c) using connected planar patches, boundary cycles,
+  nesting, time, reload and controls
+- [support order](../tests/supports.c), [Lua choices](../tests/preset.c) and
+  [viewer behavior](../tests/viewer.c) including camera projection, input and
+  drawing calls
+
+The new counterexamples are tracked in ai-ci
+[#494](https://github.com/isomorphisms/ai-ci/issues/494),
+[#496](https://github.com/isomorphisms/ai-ci/issues/496) and
+[#500](https://github.com/isomorphisms/ai-ci/issues/500).
+An application test run is separate from independent acceptance. The earlier
+signed APKs contain the October implementation. No new package, installation,
+Android execution or physical C67 acceptance follows from these changes.
+
+---
+
+# October 2026 record (historical source and package evidence)
+
+The following sections describe the earlier implementation as it was then.
+The December section above supersedes its sampling, input and test descriptions.
+
 # Executable crystal growth candidate
 
 This replaces the application’s static material generators with one native C

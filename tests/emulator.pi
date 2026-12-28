@@ -108,32 +108,41 @@ def main() → None:
         install_code ∈ int ← install.returncode
         if install_code != 0:
             raise RuntimeError("EMULATOR_INSTALL_FAILED")
+        # Clean just this private emulator's logs. Never carry forward a PASS
+        # from a previous application session on a reused disposable image.
+        subprocess.run([adb, "-s", serial, "logcat", "-c"], env=environment, check=True, timeout=10)
         launch ∈ subprocess.CompletedProcess ← subprocess.run([adb, "-s", serial, "shell", "am", "start", "-W", "-n", "org.isomorphisms.crystal.halite/android.app.NativeActivity"], env=environment, capture_output=True, timeout=30)
         root.joinpath("launch.stdout").write_bytes(launch.stdout)
         launch_code ∈ int ← launch.returncode
         if launch_code != 0:
             raise RuntimeError("EMULATOR_LAUNCH_FAILED")
-        for trial in ["startup", "maximum", "minimum", "reset", "edges", "solid"]:
+        last_frame ← 0.0
+        session ← ""
+        for trial in ["startup", "maximum", "minimum", "reset", "edges", "solid", "grow", "pause"]:
             times ← 0
-            x ← 58
-            y ← 886
+            # Raw display coordinates for the 576x1024 AVD. Raylib maps to
+            # the 576x1152 logical surface before the viewer consumes input.
+            x ← 89
+            y ← 903
             if trial == "maximum":
                 times ← 12
-                x ← 146
+                x ← 188
             elif trial == "minimum":
-                times ← 16
+                times ← 24
             elif trial == "reset":
                 times ← 1
-                x ← 95
-                y ← 961
+                y ← 967
             elif trial == "edges":
                 times ← 2
-                x ← 481
-                y ← 961
+                x ← 486
+                y ← 967
             elif trial == "solid":
                 times ← 2
-                x ← 481
-                y ← 961
+                x ← 486
+                y ← 967
+            elif trial == "grow" or trial == "pause":
+                times ← 1
+                x ← 288
             for index in range(times):
                 tap ∈ subprocess.CompletedProcess ← subprocess.run([adb, "-s", serial, "shell", "input", "tap", str(x), str(y)], env=environment, capture_output=True, timeout=10)
                 tap_code ∈ int ← tap.returncode
@@ -157,20 +166,47 @@ def main() → None:
             geometry ∈ str ← state.get("geometry_result", "")
             frozen ∈ str ← state.get("frozen", "")
             mode ∈ str ← state.get("render_mode", "")
-            if observed_source != source_commit or geometry != "PASS" or frozen != "1":
+            observed_session ∈ str ← state.get("session", "")
+            observed_frame ∈ str ← state.get("frame", "0")
+            package ∈ str ← state.get("package", "")
+            steps_text ∈ str ← state.get("growth_steps", "0")
+            observed_steps ∈ float ← float(steps_text)
+            current_frame ∈ float ← float(observed_frame)
+            if observed_source != source_commit or geometry != "PASS" or package != "org.isomorphisms.crystal.halite":
                 raise RuntimeError("APPLICATION_STATE_BINDING_FAILED:" + trial)
+            if observed_session == "" or observed_session == "UNKNOWN" or current_frame <= last_frame or not math.isfinite(current_frame):
+                raise RuntimeError("STALE_OR_UNBOUND_FRAME:" + trial)
+            if session != "" and observed_session != session:
+                raise RuntimeError("APPLICATION_RESTARTED:" + trial)
+            session ← observed_session
+            last_frame ← current_frame
+            if trial == "grow":
+                if frozen != "0":
+                    raise RuntimeError("RESUME_FAILED")
+            elif frozen != "1":
+                raise RuntimeError("PAUSE_FAILED:" + trial)
             if trial == "edges" and mode != "1":
                 raise RuntimeError("EXPECTED_EDGES_MODE")
             if trial == "solid" and mode != "0":
                 raise RuntimeError("EXPECTED_SOLID_MODE")
             distance ∈ float ← float(raw_distance)
-            expected ← 7.65
-            if trial == "maximum":
+            # Independent frozen-seed projection at radius .12, FOV 43,
+            # half-width aspect, 15% margin. The floor is one quarter of fit.
+            expected ← 0.714127
+            if trial == "startup":
+                expected ← 2.6
+            elif trial == "maximum":
                 expected ← 18.0
             elif trial == "minimum":
-                expected ← 2.6
+                expected ← 0.178532
             difference ∈ float ← abs(distance - expected)
-            if difference > 0.01:
+            if not math.isfinite(distance) or distance <= 0.0 or not math.isfinite(observed_steps):
+                raise RuntimeError("INVALID_NUMERIC_STATE:" + trial)
+            if trial == "grow" or trial == "pause":
+                past_visible ∈ str ← state.get("past_visible", "")
+                if observed_steps <= 0.0 or past_visible != "1":
+                    raise RuntimeError("PAST_OUTLINE_OR_GROWTH_MISSING:" + trial)
+            elif difference > 0.001 or observed_steps != 0.0:
                 raise RuntimeError("ZOOM_EXPECTATION_FAILED:" + trial + ":" + str(distance))
             frame ∈ subprocess.CompletedProcess ← subprocess.run([adb, "-s", serial, "exec-out", "screencap", "-p"], env=environment, capture_output=True, timeout=15)
             frame_code ∈ int ← frame.returncode

@@ -12,6 +12,7 @@ bool validate_surface(const CrystalSurface *surface) {
         Vector3 p=surface->embedding.nodes[n].position;
         if (!isfinite(p.x) || !isfinite(p.y) || !isfinite(p.z)) return false;
     }
+    unsigned char directed[MAX_NET_NODES][MAX_NET_NODES]={{0}};
     /* Validate every neighbor's metadata before the incidence walk can read it. */
     for(int f=0;f<surface->net.facet_count;f++) {
         const CrystalFacet *facet=&surface->net.facets[f];
@@ -45,16 +46,15 @@ bool validate_surface(const CrystalSurface *surface) {
          * adjacent facet. A flipped face or open seam cannot be silently lit. */
         for (int v=0;v<facet->count;v++) {
             int a=facet->node[v],b=facet->node[(v+1)%facet->count];
-            int forwards=0,backwards=0;
-            for (int g=0;g<surface->net.facet_count;g++) {
-                const CrystalFacet *neighbor=&surface->net.facets[g];
-                for (int k=0;k<neighbor->count;k++) {
-                    int x=neighbor->node[k],y=neighbor->node[(k+1)%neighbor->count];
-                    if (x==a && y==b) forwards++;
-                    if (x==b && y==a) backwards++;
-                }
-            }
-            if (forwards!=1 || backwards!=1) return false;
+            if (directed[a][b]) return false;
+            directed[a][b]=1;
+        }
+    }
+    for (int f=0;f<surface->net.facet_count;f++) {
+        const CrystalFacet *facet=&surface->net.facets[f];
+        for (int v=0;v<facet->count;v++) {
+            int a=facet->node[v],b=facet->node[(v+1)%facet->count];
+            if (!directed[b][a]) return false;
         }
     }
     return true;

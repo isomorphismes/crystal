@@ -1,0 +1,171 @@
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include "../app/src/main/cpp/crystal_growth_surface.h"
+#include "../app/src/main/cpp/crystal_viewer.h"
+
+/* Observe the application's actual line batching, without claiming a GL frame. */
+static int queued,submitted;
+static bool depth=true,expected_depth;
+static float width=1;
+static Vector3 first_endpoint;
+void rlDisableDepthTest(void) { assert(!queued); depth=false; }
+void rlEnableDepthTest(void) { assert(!queued); depth=true; }
+void rlSetLineWidth(float new_width) { assert(!queued); width=new_width; }
+void DrawLine3D(Vector3 a,Vector3 b,Color color) {
+    assert(color.r==ORANGE.r && Vector3Distance(a,b)>0);
+    if(!queued) first_endpoint=a;
+    queued++;
+}
+void rlDrawRenderBatchActive(void) {
+    if(queued) {
+        assert(width==2 && depth==expected_depth);
+        submitted+=queued;
+        queued=0;
+    }
+}
+static void line_submission(void) {
+    CrystalSurface cube=build_halite_surface();
+    CrystalEdge edges[MAX_NET_EDGES];
+    int count=collect_net_edges(&cube,edges);
+    assert(count==12);
+    for(int xray=0;xray<=1;xray++) {
+        expected_depth=!xray;
+        submitted=0;
+        Matrix pose=MatrixTranslate(2,3,4);
+        viewer_lines(&cube,edges,count,pose,ORANGE,xray);
+        Vector3 a=cube.embedding.nodes[edges[0].a].position;
+        assert(Vector3Distance(first_endpoint,Vector3Add(a,(Vector3){2,3,4}))<1e-5f);
+        assert(depth && width==1 && !queued && submitted==12);
+    }
+}
+static ViewAction point(CrystalViewer *v,ViewPhase phase,int id,float x,float y) {
+    return viewer_input(v,(ViewInput){.phase=phase,.count=phase==VIEW_UP?0:1,
+                        .id=id,.position={x,y}},576,1152);
+}
+static void tap(CrystalViewer *v,ViewAction action) {
+    Rectangle r=viewer_button(action,576,1152);
+    float x=r.x+r.width/2,y=r.y+r.height/2;
+    assert(point(v,VIEW_DOWN,1,x,y)==NO_ACTION);
+    assert(point(v,VIEW_UP,1,x,y)==action);
+}
+static void input_sequences(void) {
+    CrystalViewer v={.spinning=true,.mode=2};
+    viewer_seed(&v,1.87f,576,1152);
+    assert(point(&v,VIEW_DOWN,7,300,500)==NO_ACTION);
+    float initial=v.zoom.distance;
+    ViewInput pinch={.phase=VIEW_MOVE,.count=2,.id=7,.other=9,
+                     .position={300,500},.second={400,500}};
+    assert(viewer_input(&v,pinch,576,1152)==NO_ACTION);
+    pinch.position=(Vector2){230,500};
+    pinch.second=(Vector2){350,1014};
+    assert(viewer_input(&v,pinch,576,1152)==NO_ACTION);
+    assert(v.zoom.distance<initial && !v.automatic_fit);
+    assert(viewer_hit(pinch.second,576,1152)==NEW_SEED);
+    assert(point(&v,VIEW_MOVE,9,350,1014)==NO_ACTION);
+    assert(point(&v,VIEW_UP,9,350,1014)==NO_ACTION);
+    assert(point(&v,VIEW_DOWN,8,350,1014)==NO_ACTION);
+    assert(viewer_input(&v,pinch,576,1152)==NO_ACTION);
+    assert(point(&v,VIEW_UP,8,350,1014)==NO_ACTION);
+    assert(point(&v,VIEW_DOWN,9,350,1014)==NO_ACTION);
+    assert(point(&v,VIEW_CANCEL,9,350,1014)==NO_ACTION);
+    assert(point(&v,VIEW_UP,9,350,1014)==NO_ACTION);
+    assert(point(&v,VIEW_DOWN,9,350,1014)==NO_ACTION);
+    assert(point(&v,VIEW_MOVE,9,300,880)==NO_ACTION);
+    assert(point(&v,VIEW_UP,9,350,1014)==NO_ACTION);
+    tap(&v,NEW_SEED);
+    tap(&v,PAUSE_GROWTH);
+    float yaw=v.yaw;
+    viewer_pose(&v,false,.1f,.02f);
+    assert(v.yaw==yaw);
+    viewer_pose(&v,true,.1f,.02f);
+    assert(v.paused && v.yaw>yaw);
+    tap(&v,SPIN);
+    tap(&v,PAUSE_GROWTH);
+    yaw=v.yaw;
+    viewer_pose(&v,true,.1f,.02f);
+    assert(!v.paused && v.yaw==yaw);
+    tap(&v,MODE); assert(v.mode==0);
+    tap(&v,MODE); assert(v.mode==1);
+    tap(&v,ALL_EDGES); assert(v.show_all);
+    tap(&v,PAST); assert(v.show_past);
+    tap(&v,DEPTH); assert(v.xray);
+    assert(point(&v,VIEW_DOWN,4,200,200)==NO_ACTION);
+    assert(point(&v,VIEW_MOVE,4,220,260)==NO_ACTION);
+    assert(point(&v,VIEW_UP,4,220,260)==NO_ACTION);
+    assert(fabsf(v.yaw-yaw-.2f)<1e-5f && fabsf(v.pitch-.42f)<1e-5f);
+}
+static float projected_extent(const CrystalViewer *v,const CrystalSurface *net,int width,int height) {
+    Camera3D camera=viewer_camera(v);
+    assert(camera.projection==CAMERA_PERSPECTIVE && camera.fovy==43);
+    Matrix view=MatrixLookAt(camera.position,camera.target,camera.up);
+    Matrix projection=MatrixPerspective(43*DEG2RAD,(double)width/height,.01,1000);
+    float extent=0;
+    for(int i=0;i<net->net.node_count;i++) {
+        Vector3 p=net->embedding.nodes[i].position;
+        Quaternion point={p.x,p.y,p.z,1};
+        Quaternion clip=QuaternionTransform(QuaternionTransform(point,view),projection);
+        assert(clip.w>0 && fabsf(clip.z)<clip.w);
+        extent=fmaxf(extent,fmaxf(fabsf(clip.x),fabsf(clip.y))/clip.w);
+    }
+    return extent;
+}
+static void projection_and_history(void) {
+    CrystalGrowth state;
+    GrowthLaw law=growth_default_law(GROWTH_HALITE);
+    assert(growth_initialize(&state,&law,1));
+    CrystalSurface net,earlier;
+    CrystalPast past={0};
+    for(int i=0;i<=200;i++) {
+        if(i) assert(growth_step(&state,.02));
+        if(i%50==0) {
+            assert(growth_surface(&state,&net));
+            if(i==150) earlier=net;
+            viewer_remember(&past,&net,state.steps);
+        }
+    }
+    assert(past.outline_step==150 && past.recent_step==200);
+    for(int i=0;i<net.net.node_count;i++) {
+        Vector3 prior=past.outline.embedding.nodes[i].position;
+        assert(Vector3Distance(prior,earlier.embedding.nodes[i].position)==0);
+        assert(Vector3Length(prior)<Vector3Length(net.embedding.nodes[i].position));
+    }
+    GrowthMetrics stats;
+    assert(growth_validate(&state,&stats));
+    CrystalViewer v={0};
+    for(int portrait=0;portrait<=1;portrait++) {
+        int width=portrait?576:1152,height=portrait?1152:576;
+        viewer_seed(&v,(float)stats.maximum_radius,width,height);
+        float current=projected_extent(&v,&net,width,height);
+        assert(current>.35f && current<.90f);
+        assert(projected_extent(&v,&past.outline,width,height)<current);
+        tap(&v,FARTHER);
+        assert(projected_extent(&v,&net,width,height)<current*.90f);
+        tap(&v,FIT);
+        assert(fabsf(projected_extent(&v,&net,width,height)-current)<.0001f);
+    }
+    Camera3D camera=viewer_camera(&v);
+    CrystalEdge contour[MAX_NET_EDGES];
+    CrystalSurface cube=build_halite_surface();
+    assert(viewer_contour(&cube,MatrixIdentity(),camera,contour)==6);
+    camera.position=(Vector3){0,0,10};
+    assert(viewer_contour(&cube,MatrixIdentity(),camera,contour)==4);
+    assert(viewer_contour(&cube,MatrixRotateY(.3f),camera,contour)==6);
+    viewer_bounds(&v,40,576,1152);
+    assert(v.zoom.distance>200);
+    viewer_seed(&v,.12f,576,1152);
+    assert(v.zoom.distance==2.6f);
+    for(int i=0;i<12;i++) tap(&v,FARTHER);
+    assert(v.zoom.distance==18);
+    for(int i=0;i<24;i++) tap(&v,CLOSER);
+    assert(v.zoom.minimum_hit && fabsf(v.zoom.distance-.178532f)<1e-5f);
+    tap(&v,FIT);
+    assert(fabsf(v.zoom.distance-.714127f)<1e-5f);
+}
+int main(void) {
+    line_submission();
+    input_sequences();
+    projection_and_history();
+    puts("PASS: gesture ownership, spin, growth pause, fit, projection and past contours");
+    return 0;
+}

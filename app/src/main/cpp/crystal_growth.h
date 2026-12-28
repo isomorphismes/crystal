@@ -43,4 +43,6 @@ bool growth_save(FILE *file,const CrystalGrowth *state);
 bool growth_load(FILE *file,CrystalGrowth *state);
 /* Exact radial intersection with the configured moving material planes. */
 double growth_front_radius(const CrystalGrowth *state, GrowthVector direction, double time);
+/* Two smallest positive candidates, including the spherical cap and ties. */
+bool growth_front_pair(const CrystalGrowth *state,GrowthVector direction,double time,double radii[2]);
 #endif

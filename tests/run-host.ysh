@@ -17,13 +17,26 @@ test ! -e "$output"
 test $(/usr/bin/sha256sum "$archive" | /usr/bin/awk '{print $1}') = 4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae
 /usr/bin/tar --no-same-owner -xzf "$archive" -C "$output"
 printf 'case\texpected\tresult\n' > "$output/results.tsv"
-for unit in diagnostic_state geometry growth growth_render; do
+var src = "$tests/../app/src/main/cpp"
+for unit in diagnostic_state geometry supports material_surface hopper viewer growth growth_render; do
   # Growth and its float/render adapter use the same application translation units.
-  "$cc" --target=x86_64-linux-gnu --sysroot=/ -rtlib=libgcc -unwindlib=libgcc "--ld-path=$ld" -std=c99 -O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections "-I$ray/src" "$tests/$unit.c" "$tests/../app/src/main/cpp/crystal_growth.c" "$tests/../app/src/main/cpp/crystal_growth_surface.c" "$tests/../app/src/main/cpp/crystal_model.c" "$tests/../app/src/main/cpp/crystal_render.c" -lm -o "$output/$unit"
+  "$cc" --target=x86_64-linux-gnu --sysroot=/ -rtlib=libgcc -unwindlib=libgcc "--ld-path=$ld" -std=c99 -O2 -Wall -Wextra -Werror -DRAYMATH_STATIC_INLINE -ffunction-sections -fdata-sections -Wl,--gc-sections "-I$ray/src" "$tests/$unit.c" "$tests/../app/src/main/cpp/crystal_growth.c" "$tests/../app/src/main/cpp/crystal_growth_surface.c" "$tests/../app/src/main/cpp/crystal_model.c" "$tests/../app/src/main/cpp/crystal_render.c" -lm -o "$output/$unit"
   "$output/$unit" > "$output/$unit.tsv"
   /usr/bin/cat "$output/$unit.tsv"
   printf '%s\tindependent assertions\tPASS\n' "$unit" >> "$output/results.tsv"
 done
+var lua = "$output/lua-5.4.8/src"
+# Build the Lua core without interpreter and bytecode compiler entry points.
+var objects = "$output/lua-core"
+/usr/bin/mkdir "$objects"
+for source in @[glob("$lua/*.c")]; do
+  var base = $(/usr/bin/basename "$source" .c)
+  case "$base" in lua|luac) continue ;; esac
+  "$cc" --target=x86_64-linux-gnu --sysroot=/ -std=c99 -O2 -c "$source" -o "$objects/$base.o"
+done
+"$cc" --target=x86_64-linux-gnu --sysroot=/ -rtlib=libgcc -unwindlib=libgcc "--ld-path=$ld" -std=c99 -O2 "-I$ray/src" "-I$lua" "$tests/preset.c" "$src/crystal_growth.c" @[glob("$objects/*.o")] -lm -o "$output/preset"
+"$output/preset"
+printf 'preset\tLua selection and package identity\tPASS\n' >> "$output/results.tsv"
 "$output/growth" 10000 > "$output/growth-long.tsv"
 "$cc" --target=x86_64-linux-gnu --sysroot=/ -fsyntax-only -std=c99 "-I$ray/src" "-I$output/lua-5.4.8/src" "$tests/../app/src/main/cpp/crystal.c" "$tests/../app/src/main/cpp/crystal_render.c" "$tests/../app/src/main/cpp/crystal_model.c" "$tests/../app/src/main/cpp/crystal_growth.c" "$tests/../app/src/main/cpp/crystal_growth_surface.c"
 printf 'growth-long\t10000 steps per material\tPASS\napplication-syntax\tpinned headers\tPASS\n' >> "$output/results.tsv"
@@ -32,18 +45,24 @@ for kind in 0 1 2 3; do
 done
 printf 'c67-application-syntax\tfour ARM64 material variants, not linking or execution\tPASS\n' >> "$output/results.tsv"
 ulimit -c 0
-proc reject_mutation(name, replacement, diagnostic) {
-  /usr/bin/sed "$replacement" "$tests/../app/src/main/cpp/crystal_growth.c" > "$output/$name.c"
-  "$cc" --target=x86_64-linux-gnu --sysroot=/ -rtlib=libgcc -unwindlib=libgcc "--ld-path=$ld" -std=c99 -O2 "-I$tests/../app/src/main/cpp" "$tests/growth.c" "$output/$name.c" -lm -o "$output/$name"
-  if "$output/$name" > "$output/$name.log" 2>&1; then
+proc reject_mutation(name, unit, target, replacement, diagnostic) {
+  var work = "$output/$name"
+  /usr/bin/mkdir "$work"
+  /usr/bin/cp "$src/crystal_growth.c" "$work/"
+  /usr/bin/sed "$replacement" "$src/$target" > "$work/$target"
+  "$cc" --target=x86_64-linux-gnu --sysroot=/ -rtlib=libgcc -unwindlib=libgcc "--ld-path=$ld" -std=c99 -O2 -DRAYMATH_STATIC_INLINE -ffunction-sections -fdata-sections -Wl,--gc-sections "-I$src" "-I$ray/src" "$tests/$unit.c" "$work/crystal_growth.c" "$src/crystal_growth_surface.c" "$src/crystal_model.c" -lm -o "$work/test"
+  if "$work/test" > "$work/test.log" 2>&1; then
     echo "mutation unexpectedly passed: $name" >&2; exit 1
   fi
-  /usr/bin/grep -Fq "$diagnostic" "$output/$name.log"
+  /usr/bin/grep -Fq "$diagnostic" "$work/test.log"
   printf '%s\tintended assertion rejects mutant\tPASS\n' "$name" >> "$output/results.tsv"
 }
-reject_mutation constant-speeds 's/state->law.speed\[family\]/1.0/' 'fabs(axis-1.08)'
-reject_mutation erased-handedness 's/state->law.handedness\*\.12/.12/' 'fabs(right-left)'
-reject_mutation erased-diploidal 's/=2\*first;/=first;/' 'diploidal_difference>10'
-/usr/bin/sha256sum "$cc" "$ld" "$tests/diagnostic_state.c" "$tests/geometry.c" "$tests/../app/src/main/cpp/crystal.c" > "$output/materials.sha256"
-/usr/bin/sha256sum "$tests/growth.c" "$tests/growth_render.c" "$tests/../app/src/main/cpp/crystal_growth.c" "$tests/../app/src/main/cpp/crystal_growth.h" "$tests/../app/src/main/cpp/crystal_growth_surface.c" "$tests/../app/src/main/cpp/crystal_render.c" >> "$output/materials.sha256"
+reject_mutation constant-speeds growth crystal_growth.c 's/state->law.speed\[family\]/1.0/' 'fabs(axis-1.08)'
+reject_mutation erased-handedness growth crystal_growth.c 's/state->law.handedness\*\.12/.12/' 'fabs(right-left)'
+reject_mutation erased-diploidal growth crystal_growth.c 's/=2\*first;/=first;/' 'diploidal_difference>10'
+reject_mutation dropped-tie supports crystal_growth.c 's/else if(distance<second)/else if(distance<second || second==closest)/' 'fabs(a[1]-result[1])'
+reject_mutation spherical-output material_surface crystal_growth.c 's/state->position\[node\]=scale/if(state->law.material==GROWTH_QUARTZ || state->law.material==GROWTH_PYRITE) radius=state->law.seed_radius+state->law.baseline*state->time; state->position[node]=scale/' 'worst_fit < tolerance'
+reject_mutation one-node hopper crystal_hopper.h 's/if(state->law.hopper/if(node==0 \&\& state->law.hopper/' 'nested(state,1,top)==3'
+/usr/bin/sha256sum "$cc" "$ld" "$script" "$archive" @[glob("$tests/*.c")] @[glob("$src/*.c")] @[glob("$src/*.h")] > "$output/materials.sha256"
+/usr/bin/cat "$output/growth-long.tsv"
 /usr/bin/cat "$output/results.tsv"

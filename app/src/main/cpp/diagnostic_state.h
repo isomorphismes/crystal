@@ -9,11 +9,11 @@ typedef struct {
     bool pinching, minimum_hit, maximum_hit;
 } CrystalZoom;
 static inline void crystal_zoom_reset(CrystalZoom *z) {
-    *z = (CrystalZoom){.distance=7.65f, .minimum=2.6f, .maximum=18.0f,
-        .requested=7.65f, .applied=1.0f, .first=-1, .second=-1};
+    /* viewer_bounds sets the camera limits from the current surface. */
+    *z = (CrystalZoom){.distance=2.6f,.requested=2.6f,.applied=1.0f,.first=-1,.second=-1};
 }
 static inline void crystal_zoom_apply(CrystalZoom *z, float requested) {
-    if (!isfinite(requested) || requested <= 0.0f) return;
+    if (!isfinite(requested) || requested <= 0.0f || z->minimum<=0 || z->minimum>z->maximum) return;
     float before = z->distance;
     z->requested=requested;
     z->minimum_hit=requested < z->minimum;
@@ -25,7 +25,7 @@ static inline void crystal_zoom_touches(CrystalZoom *z, int count, int first, in
     /* Pointer identity, rather than array order, establishes continuity. */
     if (first > second) { int temporary=first; first=second; second=temporary; }
     z->touches=count;
-    if (count != 2 || !isfinite(span) || span <= 1.0f) {
+    if (count != 2 || first<0 || first==second || !isfinite(span) || span <= 1.0f) {
         z->pinching=false; z->span=0.0f; z->first=-1; z->second=-1;
         z->applied=1.0f; return;
     }

@@ -113,8 +113,7 @@ variant quartz 1 'Crystal Quartz'
 variant bismuth 2 'Crystal Bismuth'
 variant pyrite 3 'Crystal Pyrite'
 var source_blob = $(/usr/bin/sha256sum "$root/app/src/main/cpp/crystal.c" | /usr/bin/awk '{print $1}')
-/usr/bin/sha256sum "$root/app/src/main/cpp/crystal.c" "$root/app/src/main/cpp/crystal_model.c" "$root/app/src/main/cpp/crystal_model.h" "$root/app/src/main/cpp/crystal_render.c" "$root/app/src/main/cpp/crystal_render.h" "$root/app/src/main/cpp/diagnostic_state.h" > "$work/application-sources.sha256"
-/usr/bin/sha256sum "$root/app/src/main/cpp/crystal_growth.c" "$root/app/src/main/cpp/crystal_growth.h" "$root/app/src/main/cpp/crystal_growth_surface.c" "$root/app/src/main/cpp/crystal_growth_surface.h" >> "$work/application-sources.sha256"
+/usr/bin/sha256sum @[glob("$root/app/src/main/cpp/*.c")] @[glob("$root/app/src/main/cpp/*.h")] > "$work/application-sources.sha256"
 printf 'schema\tcrystal-native-candidate-v1\nsource_commit\t%s\nsource_blob_sha256\t%s\nraylib_commit\t%s\nlua_archive_sha256\t%s\nndk_revision\t27.2.12479018\nabi\t%s\nproducer_authentication\tNOT_VERIFIED\n' "$source_commit" "$source_blob" "$raylib_commit" "$lua_digest" "$abi" > "$work/materials.tsv"
 # A complete native candidate becomes visible only after all variants pass.
 /usr/bin/mv "$work/native" "$output/native"
