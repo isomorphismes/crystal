@@ -63,7 +63,7 @@ jobs:
           # reproduce the kernel against the declared GCC 13 host runtime when
           # Clang's default search selects a different host installation.
           var native_verifier = "$work/verifiers"
-          var expected = afeb8280faeb853ddcc9ef4ee5b5a88e21aec894e312868c3f345017693aa3a3
+          var expected = 'afeb8280faeb853ddcc9ef4ee5b5a88e21aec894e312868c3f345017693aa3a3'
           var observed = $(/usr/bin/sha256sum "$native_verifier/aici" | /usr/bin/awk '{print $1}')
           if test "$observed" != "$expected"; then
             var llvm = "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
