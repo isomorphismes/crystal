@@ -18,7 +18,7 @@ jobs:
         with:
           repository: functorial-games/raylib
           ref: dbc56a87da87d973a9c5baa4e7438a9d20121d28
-          path: .raylib
+          path: .materials/raylib
           persist-credentials: false
       - name: Acquire pinned observer runtime
         uses: isomorphisms/ai-ci/.github/actions/android-observer-grease@1231e751431a924376be8873466dd3685ee0f9a5
@@ -34,8 +34,30 @@ jobs:
           var sdk = ENV.ANDROID_HOME
           var work = ENV.RUNNER_TEMP
           "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.2.12479018'
-          /usr/bin/curl --fail --location --retry 3 -o "$work/lua.tar.gz" https://www.lua.org/ftp/lua-5.4.8.tar.gz
-          /usr/bin/env ANDROID_NDK_ROOT="$sdk/ndk/27.2.12479018" "$grease" tests/run-host.ysh "$work/crystal-host" .raylib "$work/lua.tar.gz"
+          /usr/bin/curl --fail --location --retry 3 -o .materials/lua-5.4.8.tar.gz https://www.lua.org/ftp/lua-5.4.8.tar.gz
+          /usr/bin/env ANDROID_NDK_ROOT="$sdk/ndk/27.2.12479018" "$grease" tests/run-host.ysh "$work/crystal-host" .materials/raylib .materials/lua-5.4.8.tar.gz
+      - name: Check out the verifier revision for the native recipe
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: isomorphisms/ai-ci
+          ref: 5c80279dfcee565f4e999d2b1f97feb966b8efd3
+          path: .native-checks
+          persist-credentials: false
+      - name: Compile and link the four ARM64 candidates without packaging
+        shell: /usr/bin/env ./.android-observer-tools/runtime/.build/grease/bin/grease {0}
+        run: |
+          set -eu -o pipefail
+          var grease = ENV.GREASE
+          var sdk = ENV.ANDROID_HOME
+          var work = ENV.RUNNER_TEMP
+          var root = ENV.GITHUB_WORKSPACE
+          var policy = "$root/.native-checks"
+          var ndk = "$sdk/ndk/27.2.12479018"
+          test $(/usr/bin/git -C "$policy" rev-parse HEAD) = 5c80279dfcee565f4e999d2b1f97feb966b8efd3
+          /usr/bin/env ANDROID_NDK_ROOT="$ndk" "$grease" "$policy/android-producer/build-host-verifiers.ysh" "$work/verifiers"
+          /usr/bin/cat "$work/verifiers/materials.sha256"
+          /usr/bin/env ANDROID_NDK_ROOT="$ndk" AICI_HOST_VERIFIERS="$work/verifiers" AICI_POLICY_ROOT="$policy" "$grease" .github/scripts/build-miro.ysh arm64-v8a "$work/crystal-native" .materials
+          /usr/bin/cat "$work/crystal-native/materials.tsv" "$work/crystal-native/sizes.tsv"
   build-miro:
     runs-on: ubuntu-latest
     timeout-minutes: 35
