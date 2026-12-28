@@ -8,7 +8,9 @@ permissions:
 jobs:
   host-geometry:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      BUILD_JOBS: '4'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -33,6 +35,7 @@ jobs:
           test $(/usr/bin/git rev-parse HEAD) = "$expected"
           var sdk = ENV.ANDROID_HOME
           var work = ENV.RUNNER_TEMP
+          /usr/bin/sudo /usr/bin/apt-get install -y libegl-dev libgles-dev libgl1-mesa-dri
           "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.2.12479018'
           /usr/bin/curl --fail --location --retry 3 -o .materials/lua-5.4.8.tar.gz https://www.lua.org/ftp/lua-5.4.8.tar.gz
           /usr/bin/env ANDROID_NDK_ROOT="$sdk/ndk/27.2.12479018" "$grease" tests/run-host.ysh "$work/crystal-host" .materials/raylib .materials/lua-5.4.8.tar.gz

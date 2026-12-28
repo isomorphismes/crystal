@@ -90,16 +90,23 @@ static void input_sequences(void) {
     tap(&v,ALL_EDGES); assert(v.show_all);
     tap(&v,PAST); assert(v.show_past);
     tap(&v,DEPTH); assert(v.xray);
+    float pitch=v.pitch;
     assert(point(&v,VIEW_DOWN,4,200,200)==NO_ACTION);
     assert(point(&v,VIEW_MOVE,4,220,260)==NO_ACTION);
     assert(point(&v,VIEW_UP,4,220,260)==NO_ACTION);
-    assert(fabsf(v.yaw-yaw-.2f)<1e-5f && fabsf(v.pitch-.42f)<1e-5f);
+    assert(fabsf(v.yaw-yaw-.2f)<1e-5f && fabsf(v.pitch-pitch-.6f)<1e-5f);
 }
 static float projected_extent(const CrystalViewer *v,const CrystalSurface *net,int width,int height) {
     Camera3D camera=viewer_camera(v);
     assert(camera.projection==CAMERA_PERSPECTIVE && camera.fovy==43);
     Matrix view=MatrixLookAt(camera.position,camera.target,camera.up);
-    Matrix projection=MatrixPerspective(43*DEG2RAD,(double)width/height,.01,1000);
+    double radius=0;
+    for(int i=0;i<net->net.node_count;i++)
+        radius=fmax(radius,Vector3Length(net->embedding.nodes[i].position));
+    CrystalClip range=viewer_clip(v->zoom.distance,radius);
+    assert(range.near_plane>0 && range.near_plane<v->zoom.distance-radius);
+    assert(range.far_plane>v->zoom.distance+radius && range.far_plane/range.near_plane<140);
+    Matrix projection=MatrixPerspective(43*DEG2RAD,(double)width/height,range.near_plane,range.far_plane);
     float extent=0;
     for(int i=0;i<net->net.node_count;i++) {
         Vector3 p=net->embedding.nodes[i].position;
@@ -162,10 +169,36 @@ static void projection_and_history(void) {
     tap(&v,FIT);
     assert(fabsf(v.zoom.distance-.714127f)<1e-5f);
 }
+static void outline_clipping(void) {
+    /* At y=0 this projected triangle covers x in (-1,1). Endpoints of
+       the projected line at x=-2,+2 have camera depths 1 and 3. */
+    Vector3 projected[]={{-2,-1,1},{2,-1,1},{0,1,1},{-2,0,1},{2,0,3},{0,0,1}};
+    CrystalFacet triangle={3,{0,1,2}};
+    Vector2 interval;
+    assert(viewer_cover(&triangle,projected,(CrystalEdge){3,4},&interval));
+    assert(fabsf(interval.x-.1f)<1e-6f && fabsf(interval.y-.5f)<1e-6f);
+    assert(!viewer_cover(&triangle,projected,(CrystalEdge){0,1},&interval));
+    assert(viewer_cover(&triangle,projected,(CrystalEdge){5,2},&interval));
+    assert(interval.x==0 && interval.y==1);
+    CrystalSurface cube=build_halite_surface();
+    Camera3D camera={.position={4,3,5},.up={0,1,0}};
+    submitted=0;
+    expected_depth=false;
+    viewer_outline(&cube,MatrixIdentity(),camera);
+    assert(submitted==6 && depth && !queued && width==1);
+    for(double radius=.12;radius<1000;radius*=2) {
+        CrystalViewer v={0};
+        viewer_seed(&v,(float)radius,1152,576);
+        CrystalClip c=viewer_clip(v.zoom.minimum,radius);
+        assert(c.near_plane>0 && c.near_plane<v.zoom.minimum-radius);
+        assert(c.far_plane>v.zoom.minimum+radius && c.far_plane/c.near_plane<140);
+    }
+}
 int main(void) {
     line_submission();
     input_sequences();
     projection_and_history();
+    outline_clipping();
     puts("PASS: gesture ownership, spin, growth pause, fit, projection and past contours");
     return 0;
 }

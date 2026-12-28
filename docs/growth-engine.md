@@ -49,13 +49,17 @@ app leaves the old file intact and starts a new Bismuth history in
 The orange contour is a previous surface under the current rotation and
 projection. The first comparison uses the launch or restored surface. As the
 crystal grows the interval increases to keep the size change legible while
-automatic fit backs away. The contour history uses two bounded snapshots and
-is rebuilt after restoring a checkpoint. SPIN is independent of PAUSE.
+automatic fit backs away. Clipping candidate edges against the projected
+earlier faces removes internal rims, especially on Bismuth. The viewer keeps
+two bounded snapshots and rebuilds history after restoring a checkpoint.
+SPIN is independent of PAUSE.
 FIT frames the current specimen. SEED restarts at the launch framing and
 preserves pause. Buttons activate on an uninterrupted press and release.
 A pinch, cancellation or loss of focus disarms them. FACETS filters internal
 subdivision lines. ALL EDGES exposes the sampling network. The line batch is
-flushed before restoring width and depth state.
+flushed before restoring width and depth state. Near and far clip planes track
+camera clearance and specimen size. A slope-dependent fill offset prevents
+oblique faces erasing portions of the two-pixel lines.
 
 ### Verification
 
@@ -72,6 +76,13 @@ separately from the registered Android producer. The tests exercise
 - [support order](../tests/supports.c), [Lua choices](../tests/preset.c) and
   [viewer behavior](../tests/viewer.c) including camera projection, input and
   drawing calls
+- [offscreen GLES 2](../tests/gles.c) with the pinned drawing routines and
+  the application frame function. This Linux component test needs Mesa EGL,
+  GLES and software rasterization. At step 200 it checks 99 projections on
+  each Halite ridge and all three hidden midpoints in both wireframe modes.
+  It compares the orange outline with a separate solid render of step 150
+  on all four materials, within two pixels on each axis. It skips the HUD,
+  Android lifecycle and touch backend.
 
 The new counterexamples are tracked in ai-ci
 [#494](https://github.com/isomorphisms/ai-ci/issues/494),

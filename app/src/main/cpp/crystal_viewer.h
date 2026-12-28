@@ -55,11 +55,17 @@ static inline void viewer_seed(CrystalViewer *v,float radius,int width,int heigh
     v->active_id=-1;
     v->armed=NO_ACTION;
     v->dragging=false;
-    v->pitch=-.18f;
-    v->yaw=.55f;
+    v->pitch=.30f;
+    v->yaw=-.10f;
     viewer_bounds(v,radius,width,height);
     /* Start far enough out to see growth before tracking the expanding front. */
     crystal_zoom_apply(&v->zoom,fmaxf(2.6f,v->fit));
+}
+/* Keep the depth range tied to the specimen at both seed and late scales.
+   The camera is outside the bounding sphere even at maximum magnification. */
+typedef struct { double near_plane,far_plane; } CrystalClip;
+static inline CrystalClip viewer_clip(double distance,double radius) {
+    return (CrystalClip){.5*(distance-radius),distance+2*radius};
 }
 static inline Camera3D viewer_camera(const CrystalViewer *v) {
     Camera3D camera={0};
@@ -162,8 +168,8 @@ static inline void viewer_remember(CrystalPast *past,const CrystalSurface *net,u
         past->recent_step=step;
     }
 }
-/* On a validated, oriented triangulation, front-facing triangles cancel
-   common edges. The remaining contours include re-entrant rims in x-ray. */
+/* Cancel edges shared by front-facing triangles. On a nonconvex surface
+   these candidate contours can still include interior rims. */
 static inline int viewer_contour(const CrystalSurface *net,Matrix pose,Camera3D camera,
                                  CrystalEdge edges[MAX_NET_EDGES]) {
     Vector3 eye=Vector3Transform(camera.position,MatrixInvert(pose));
@@ -183,5 +189,65 @@ static inline int viewer_contour(const CrystalSurface *net,Matrix pose,Camera3D 
         }
     }
     return count;
+}
+/* Project to the unit camera plane. For each candidate edge, subtract the
+   intervals covered by other projected polygons, at ANY depth. This leaves
+   the outline of the old footprint, including concavities, without drawing
+   the back of the hopper through the current specimen. */
+static inline double viewer_side(Vector3 a,Vector3 b,Vector3 p) {
+    return ((double)(b.x-a.x)*(p.y-a.y)-(double)(b.y-a.y)*(p.x-a.x))*p.z;
+}
+static inline bool viewer_cover(const CrystalFacet *face,const Vector3 projected[],
+                                 CrystalEdge edge,Vector2 *interval) {
+    Vector3 a=projected[edge.a],b=projected[edge.b];
+    double lo=0,hi=1;
+    for(int j=0;j<face->count;j++) {
+        Vector3 u=projected[face->node[j]],v=projected[face->node[(j+1)%face->count]];
+        /* Positive projected winding selects front faces. Multiplication
+           by camera depth keeps the tests linear in the 3D edge parameter. */
+        double s=viewer_side(u,v,a),t=viewer_side(u,v,b);
+        if(s<=0 && t<=0) return false;
+        if(s<=0) lo=fmax(lo,s/(s-t));
+        else if(t<=0) hi=fmin(hi,s/(s-t));
+        if(lo>=hi) return false;
+    }
+    *interval=(Vector2){(float)lo,(float)hi};
+    return true;
+}
+static inline void viewer_outline(const CrystalSurface *surface,Matrix pose,Camera3D camera) {
+    Vector3 projected[MAX_NET_NODES],world_position[MAX_NET_NODES];
+    Matrix view=MatrixLookAt(camera.position,camera.target,camera.up);
+    for(int i=0;i<surface->net.node_count;i++) {
+        world_position[i]=Vector3Transform(surface->embedding.nodes[i].position,pose);
+        Vector3 p=Vector3Transform(world_position[i],view);
+        if(p.z>=0) return;
+        projected[i]=(Vector3){p.x/-p.z,p.y/-p.z,-p.z};
+    }
+    CrystalEdge edges[MAX_NET_EDGES];
+    int count=viewer_contour(surface,pose,camera,edges);
+    rlDrawRenderBatchActive();
+    rlDisableDepthTest();
+    rlSetLineWidth(2);
+    for(int i=0;i<count;i++) {
+        Vector2 hidden[MAX_NET_FACETS];
+        int n=0;
+        for(int j=0;j<surface->net.facet_count;j++) {
+            Vector2 interval;
+            if(!viewer_cover(&surface->net.facets[j],projected,edges[i],&interval)) continue;
+            int k=n++;
+            while(k>0 && interval.x<hidden[k-1].x) { hidden[k]=hidden[k-1]; k--; }
+            hidden[k]=interval;
+        }
+        Vector3 a=world_position[edges[i].a],b=world_position[edges[i].b];
+        float start=0;
+        for(int j=0;j<=n;j++) {
+            float end=j==n?1:hidden[j].x;
+            if(end-start>1e-5f) DrawLine3D(Vector3Lerp(a,b,start),Vector3Lerp(a,b,end),ORANGE);
+            if(j<n) start=fmaxf(start,hidden[j].y);
+        }
+    }
+    rlDrawRenderBatchActive();
+    rlSetLineWidth(1);
+    rlEnableDepthTest();
 }
 #endif

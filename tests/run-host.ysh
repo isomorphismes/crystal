@@ -37,6 +37,19 @@ done
 "$cc" --target=x86_64-linux-gnu --sysroot=/ -rtlib=libgcc -unwindlib=libgcc "--ld-path=$ld" -std=c99 -O2 "-I$ray/src" "-I$lua" "$tests/preset.c" "$src/crystal_growth.c" @[glob("$objects/*.o")] -lm -o "$output/preset"
 "$output/preset"
 printf 'preset\tLua selection and package identity\tPASS\n' >> "$output/results.tsv"
+# Test the drawing functions from this exact raylib revision. Keep Android
+# lifecycle and the window backend outside this software GL component check.
+for symbol in BeginMode3D EndMode3D LoadShaderFromMemory IsShaderValid GetShaderLocation GetShaderLocationAttrib SetShaderValue SetShaderValueV; do
+  /usr/bin/sed -n -E "/^[A-Za-z]+ $symbol[(]/,/^[}]/p" "$ray/src/rcore.c" >> "$output/raycalls.h"
+done
+for symbol in DrawLine3D LoadModelFromMesh UploadMesh UpdateMeshBuffer DrawMesh LoadMaterialDefault DrawModel DrawModelEx; do
+  /usr/bin/sed -n -E "/^[A-Za-z]+ $symbol[(]/,/^[}]/p" "$ray/src/rmodels.c" >> "$output/raycalls.h"
+done
+test $(/usr/bin/sha256sum "$output/raycalls.h" | /usr/bin/awk '{print $1}') = 6b5be8514960c3e71042eafbc077fd6f4a8f112400f04b1912352193801acba1
+"$cc" --target=x86_64-linux-gnu --sysroot=/ -rtlib=libgcc -unwindlib=libgcc "--ld-path=$ld" -std=c99 -O2 -D_GNU_SOURCE -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2 -DRAYMATH_STATIC_INLINE -ffunction-sections -fdata-sections -Wl,--gc-sections "-I$output" "-I$src" "-I$ray/src" "-I$lua" "$tests/gles.c" "$src/crystal_growth.c" "$src/crystal_growth_surface.c" "$src/crystal_model.c" "$src/crystal_render.c" @[glob("$objects/*.o")] -lm -l:libEGL.so.1 -l:libGLESv2.so.2 -o "$output/gles"
+/usr/bin/env EGL_PLATFORM=surfaceless MESA_GLES_VERSION_OVERRIDE=2.0 LIBGL_ALWAYS_SOFTWARE=1 "$output/gles" > "$output/gles.tsv"
+/usr/bin/cat "$output/gles.tsv"
+printf 'gles\tsoftware GL ridge visibility and prior silhouette\tPASS\n' >> "$output/results.tsv"
 "$output/growth" 10000 > "$output/growth-long.tsv"
 "$cc" --target=x86_64-linux-gnu --sysroot=/ -fsyntax-only -std=c99 "-I$ray/src" "-I$output/lua-5.4.8/src" "$tests/../app/src/main/cpp/crystal.c" "$tests/../app/src/main/cpp/crystal_render.c" "$tests/../app/src/main/cpp/crystal_model.c" "$tests/../app/src/main/cpp/crystal_growth.c" "$tests/../app/src/main/cpp/crystal_growth_surface.c"
 printf 'growth-long\t10000 steps per material\tPASS\napplication-syntax\tpinned headers\tPASS\n' >> "$output/results.tsv"

@@ -9,7 +9,7 @@
 #include "raylib.h"
 #include "raymath.h"
 #include "rlgl.h"
-#include "crystal_viewer.h"
+#include "crystal_frame.h"
 #include "crystal_model.h"
 #include "crystal_render.h"
 #include "crystal_growth.h"
@@ -325,45 +325,24 @@ int main(void) {
         CrystalZoom zoom=view.zoom;
         int renderMode=view.mode;
         bool xrayEdges=view.xray;
-        double clip_far=fmax((double)RL_CULL_DISTANCE_FAR,zoom.distance+2*growth_metrics.maximum_radius);
-        rlSetClipPlanes(RL_CULL_DISTANCE_NEAR,clip_far);
+        CrystalClip clip=viewer_clip(zoom.distance,growth_metrics.maximum_radius);
+        rlSetClipPlanes(clip.near_plane,clip.far_plane);
         model.transform=viewer_pose(&view,focused,auto_spin,GetFrameTime());
         Camera3D camera=viewer_camera(&view);
         bool comparing=view.show_past && past.valid && past.outline_step<growth.steps && !growth_error;
         BeginDrawing();
         ClearBackground((Color){ 18, 20, 25, 255 });
 
-        BeginMode3D(camera);
-        /* Occluded edges need the surface in the depth buffer even when its
-         * pigment is hidden. Otherwise NET mode accidentally becomes x-ray. */
-        if ((renderMode != 1 || !xrayEdges) && !growth_error) {
-            bool depth_only=renderMode==1;
-            rlDrawRenderBatchActive();
-            if(depth_only) rlColorMask(false,false,false,false);
-            rlDisableBackfaceCulling();
-            /* The shader owns pigment and normal lighting; avoid double tinting. */
-            DrawModel(model, Vector3Zero(), 1.0f, WHITE);
-            rlDrawRenderBatchActive();
-            rlEnableBackfaceCulling();
-            if(depth_only) rlColorMask(true,true,true,true);
-        }
-        if (renderMode != 0 && !growth_error) {
-            viewer_lines(&net,edges,edge_count,model.transform,(Color){245,248,252,255},xrayEdges);
-        }
-        if(comparing) {
-            CrystalEdge contour[MAX_NET_EDGES];
-            int count=viewer_contour(&past.outline,model.transform,camera,contour);
-            viewer_lines(&past.outline,contour,count,model.transform,ORANGE,true);
-        }
-        EndMode3D();
+        if(!growth_error) crystal_frame(camera,model,&net,edges,edge_count,renderMode,
+                                       xrayEdges,comparing?&past:NULL);
 
         DrawRectangle(0, 0, sw, 82, Fade(BLACK, 0.55f));
         DrawText(CRYSTAL_TITLE, 20, 18, 28, RAYWHITE);
         DrawText(TextFormat("%.12s  %s", CRYSTAL_SOURCE_COMMIT,
                  renderMode == 0 ? "SOLID" : renderMode == 1 ? "EDGES" : "SOLID+EDGES"), 20, 50, 16, LIGHTGRAY);
-        DrawText(TextFormat("distance %.2f [%.1f,%.1f] clip %.2f/%.0f",
+        DrawText(TextFormat("distance %.2f [%.1f,%.1f] clip %.2f/%.2f",
                  zoom.distance, zoom.minimum, zoom.maximum,
-                 (double)RL_CULL_DISTANCE_NEAR, clip_far), 20, 88, 16, LIGHTGRAY);
+                 clip.near_plane, clip.far_plane), 20, 88, 16, LIGHTGRAY);
         DrawText(TextFormat("touch %d ids %d/%d span %.1f zoom %.3f %s",
                  touchCount, observedPointer0, observedPointer1, zoom.span, zoom.applied,
                  view.spinning ? "SPIN" : "STILL"), 20, 110, 16, LIGHTGRAY);
@@ -409,7 +388,7 @@ int main(void) {
                 safeVendor, safeRenderer, safeVersion, growth_error?"FAIL":"PASS",
                 (unsigned long long)growth.steps,growth.time,growth_metrics.volume,growth.paused,
                 zoom.distance, zoom.minimum, zoom.maximum,
-                (double)RL_CULL_DISTANCE_NEAR, clip_far, touchCount,
+                clip.near_plane, clip.far_plane, touchCount,
                 observedPointer0, observedPointer1, zoom.span, zoom.applied, zoom.requested, view.yaw, view.pitch,
                 view.paused, renderMode, xrayEdges, view.spinning, view.show_all, comparing,
                 (unsigned long long)past.outline_step,frame);
