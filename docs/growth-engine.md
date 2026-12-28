@@ -47,7 +47,7 @@ app leaves the old file intact and starts a new Bismuth history in
 ### Viewer
 
 The orange contour is a previous surface under the current rotation and
-projection. The first comparison starts after two sample intervals. As the
+projection. The first comparison uses the launch or restored surface. As the
 crystal grows the interval increases to keep the size change legible while
 automatic fit backs away. The contour history uses two bounded snapshots and
 is rebuilt after restoring a checkpoint. SPIN is independent of PAUSE.

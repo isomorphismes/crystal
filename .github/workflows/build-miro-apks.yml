@@ -23,7 +23,7 @@ jobs:
       - name: Acquire pinned observer runtime
         uses: isomorphisms/ai-ci/.github/actions/android-observer-grease@1231e751431a924376be8873466dd3685ee0f9a5
       - name: Run geometry, camera and mutation tests plus ARM64 syntax checks
-        shell: ${{ github.workspace }}/.android-observer-tools/runtime/.build/grease/bin/grease {0}
+        shell: /usr/bin/env ./.android-observer-tools/runtime/.build/grease/bin/grease {0}
         env:
           CRYSTAL_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
