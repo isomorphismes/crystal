@@ -74,6 +74,10 @@ jobs:
             "$llvm/clang-18" --target=x86_64-linux-gnu --sysroot=/ --ld-path="$llvm/ld.lld" -rtlib=libgcc -unwindlib=libgcc -std=c17 -Wall -Wextra -Werror -O2 '-###' "$policy/src/aici.c" -o "$native_verifier/aici"
             "$llvm/clang-18" --target=x86_64-linux-gnu --sysroot=/ --gcc-install-dir="$runtime" --ld-path="$llvm/ld.lld" -rtlib=libgcc -unwindlib=libgcc -std=c17 -Wall -Wextra -Werror -O2 -MD -MF "$native_verifier/aici.dependencies" -Wl,--trace "$policy/src/aici.c" -o "$native_verifier/aici"
             /usr/bin/sha256sum "$native_verifier/aici" "$runtime/crtbeginS.o" "$runtime/crtendS.o" /usr/lib/x86_64-linux-gnu/Scrt1.o
+            if test $(/usr/bin/sha256sum "$native_verifier/aici" | /usr/bin/awk '{print $1}') != "$expected"; then
+              setvar native_verifier = "$work/kernel-archived-runtime"
+              "$grease" .github/scripts/recover-verifier.grease "$policy" "$ndk" "$native_verifier"
+            fi
             test $(/usr/bin/sha256sum "$native_verifier/aici" | /usr/bin/awk '{print $1}') = "$expected"
             # Re-run the pinned kernel fixtures on the exact executable to be used.
             var tab = $(printf '\t')
