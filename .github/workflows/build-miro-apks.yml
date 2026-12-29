@@ -92,6 +92,20 @@ jobs:
               fi
             done < "$policy/tests/cases.tsv"
           fi
+          # Exercise the actual consumer with one changed byte, then the
+          # same source, inputs and verified executable. No altered ELF may
+          # reach native compilation.
+          var altered = "$work/altered-verifier"
+          /usr/bin/mkdir "$altered"
+          /usr/bin/cp "$native_verifier/aici" "$altered/aici"
+          printf 'X' >> "$altered/aici"
+          /usr/bin/sha256sum "$altered/aici"
+          if /usr/bin/env ANDROID_NDK_ROOT="$ndk" AICI_HOST_VERIFIERS="$altered" AICI_POLICY_ROOT="$policy" "$grease" .github/scripts/build-miro.ysh arm64-v8a "$work/altered-native" .materials; then
+            echo 'Unexpected acceptance of altered verifier' >&2
+            exit 1
+          fi
+          test ! -e "$work/altered-native"
+          echo 'Altered verifier rejected before native output'
           /usr/bin/env ANDROID_NDK_ROOT="$ndk" AICI_HOST_VERIFIERS="$native_verifier" AICI_POLICY_ROOT="$policy" "$grease" .github/scripts/build-miro.ysh arm64-v8a "$work/crystal-native" .materials
           /usr/bin/cat "$work/crystal-native/materials.tsv" "$work/crystal-native/sizes.tsv"
   build-miro:
