@@ -39,7 +39,8 @@ for day in 20261001 20260701 20260401 20260101 20251001 20250701 20250401 202501
   /usr/bin/dpkg-deb -x @[glob("libc6_*.deb")] sysroot
   var libc = "$work/sysroot/usr/lib/x86_64-linux-gnu/libc.so.6"
   /usr/bin/sha256sum "$libc"
-  if test $(/usr/bin/sha256sum "$libc" | /usr/bin/awk '{print $1}') != "$libc_pin"; then
+  var observed = $(/usr/bin/sha256sum "$libc" | /usr/bin/awk '{print $1}')
+  if test "$observed" != "$libc_pin"; then
     popd
     continue
   fi
@@ -53,12 +54,15 @@ for day in 20261001 20260701 20260401 20260101 20251001 20250701 20250401 202501
   if test ! -e "$sysroot/lib"; then /usr/bin/ln -s usr/lib "$sysroot/lib"; fi
   if test ! -e "$sysroot/lib64"; then /usr/bin/ln -s usr/lib64 "$sysroot/lib64"; fi
   var runtime = "$sysroot/usr/lib/gcc/x86_64-linux-gnu/13"
-  var cc = ["$llvm/clang-18", '--target=x86_64-linux-gnu', "--sysroot=$sysroot", "--gcc-install-dir=$runtime", '-rtlib=libgcc', '-unwindlib=libgcc', '-std=c17', '-Wall', '-Wextra', '-Werror', '-O2']
-  @cc -E -P "$policy/src/aici.c" -o "$work/aici.i"
-  @cc --ld-path="$llvm/ld.lld" -MD -MF "$work/aici.dependencies" -Wl,--trace "$policy/src/aici.c" -o "$work/aici" > "$work/link.txt"
+  var cc = ["$llvm/clang-18", '--target=x86_64-linux-gnu', "--sysroot=$sysroot", "--gcc-install-dir=$runtime"]
+  var cflags = ['-std=c17', '-Wall', '-Wextra', '-Werror', '-O2']
+  @cc @cflags -E -P "$policy/src/aici.c" -o "$work/aici.i"
+  @cc @cflags -c -MD -MF "$work/aici.dependencies" "$policy/src/aici.c" -o "$work/aici.o"
+  @cc -rtlib=libgcc -unwindlib=libgcc --ld-path="$llvm/ld.lld" -Wl,--trace "$work/aici.o" -o "$work/aici" > "$work/link.txt"
   /usr/bin/cat "$work/link.txt" "$work/aici.dependencies"
-  /usr/bin/sha256sum "$work/aici.i" "$work/aici" "$runtime/crtbeginS.o" "$runtime/crtendS.o" "$sysroot/usr/lib/x86_64-linux-gnu/Scrt1.o"
-  if test $(/usr/bin/sha256sum "$work/aici" | /usr/bin/awk '{print $1}') = "$expected"; then
+  /usr/bin/sha256sum "$work/aici.i" "$work/aici.o" "$work/aici" "$runtime/crtbeginS.o" "$runtime/crtendS.o" "$sysroot/usr/lib/x86_64-linux-gnu/Scrt1.o"
+  setvar observed = $(/usr/bin/sha256sum "$work/aici" | /usr/bin/awk '{print $1}')
+  if test "$observed" = "$expected"; then
     /usr/bin/cp "$work/aici" "$output/aici"
     printf 'Matching host verifier recovered from signed snapshot %s\n' "$day"
     exit 0
