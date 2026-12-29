@@ -1,0 +1,4 @@
+law	step	segments	on_edge_1e-5	on_edge_5pct	off_edge_5pct
+control	200	48	48	48	0
+default	200	54	12	48	6
+default	10000	72	0	44	28
