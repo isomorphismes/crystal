@@ -182,6 +182,7 @@ bool growth_initialize(CrystalGrowth *output,const GrowthLaw *law,uint64_t seed)
 }
 bool growth_validate(const CrystalGrowth *state,GrowthMetrics *output) {
     if(!state || !valid_law(&state->law) || !isfinite(state->time) || state->time<0 || state->time>10000 ||
+       (state->steps==0)!=(state->time==0) || state->time>.25*(double)state->steps ||
        state->plane_count<1 || state->plane_count>GROWTH_PLANES) return false;
     GrowthMetrics metrics={0}; metrics.minimum_radius=1e100; metrics.minimum_solid_angle=1e100;
     for(int plane=0;plane<state->plane_count;plane++) {
@@ -342,10 +343,38 @@ bool growth_step(CrystalGrowth *state,double delta_time) {
     }
     *state=candidate; return true;
 }
+/* Re-evaluate the kinetic envelope at the stored time. A basal terrace
+ * can lag its front, but even the unspent deposit has to fit under it.
+ * This is a checkpoint invariant, not a fixed timestep assumption. */
+static bool checkpoint_consistent(const CrystalGrowth *state) {
+    if(!growth_validate(state,NULL)) return false;
+    for(int n=0;n<GROWTH_NODES;n++) {
+        GrowthVector d=state->direction[n];
+        int active;
+        double limit=radial_limit(state,d,state->time,&active,NULL);
+        double tolerance=1e-9*fmax(1,limit);
+        GrowthVector normal=active<0?d:world(&state->law,state->planes[active].normal);
+        if(length(sub(normal,state->surface_normal[n]))>1e-8) return false;
+        if(state->law.material==GROWTH_BISMUTH && state->law.hopper && state->steps &&
+           active>=0 && state->planes[active].family==0) {
+            double height=dot(normal,state->position[n]);
+            if(height<state->law.seed_radius-tolerance ||
+               height+state->terrace_credit[n]>limit*dot(d,normal)+tolerance ||
+               (state->terrace_credit[n]>0)!=(state->ledge_age[n]>0) ||
+               state->ledge_age[n]>state->steps) return false;
+        } else {
+            double speed=active<0?state->law.baseline:state->planes[active].speed;
+            if(length(sub(state->position[n],scale(d,limit)))>tolerance ||
+               state->normal_speed[n]!=speed || state->terrace_credit[n]!=0 ||
+               state->ledge_age[n]!=0) return false;
+        }
+    }
+    return true;
+}
 /* A bounded, versioned text checkpoint. Decimal round trips retain every
  * binary64 state value. Loading is transactional and validates the whole net. */
 bool growth_save(FILE *file,const CrystalGrowth *state) {
-    if(!file || !growth_validate(state,NULL)) return false;
+    if(!file || !checkpoint_consistent(state)) return false;
     if(fprintf(file,"CRYSTAL_GROWTH_2\n%d %d %d %d %.17g %.17g %.17g %.17g %llu %llu\n",
        state->law.material,state->law.handedness,state->law.hopper,state->paused,
        state->law.baseline,state->law.seed_radius,state->law.redistribution,state->time,
@@ -385,6 +414,6 @@ bool growth_load(FILE *file,CrystalGrowth *state) {
         if(law.material==GROWTH_BISMUTH && memcmp(face.node,candidate.face[f].node,sizeof(face.node))) return false;
         candidate.face[f]=face;
     }
-    if(!growth_validate(&candidate,NULL)) return false;
+    if(!checkpoint_consistent(&candidate)) return false;
     *state=candidate; return true;
 }

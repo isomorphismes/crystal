@@ -29,6 +29,45 @@ static void law_symmetry(GrowthMaterial kind) {
         }
     }
 }
+static void checkpoint_clock(GrowthMaterial kind) {
+    GrowthLaw law=growth_default_law(kind);
+    assert(growth_initialize(&state,&law,1));
+    advance(&state,200);
+    FILE *clean=tmpfile(); assert(clean && growth_save(clean,&state));
+    /* Patch just field eight in the serialized record. The second and
+     * third clocks obey the step bound but describe different fronts. */
+    double clocks[]={0,2.75,4.25,51};
+    replay=state;
+    for(int i=0;i<4;i++) {
+        rewind(clean);
+        FILE *bad=tmpfile(); assert(bad);
+        char line[1024];
+        assert(fgets(line,sizeof(line),clean)); fputs(line,bad);
+        assert(fgets(line,sizeof(line),clean));
+        char *field=strtok(line," ");
+        for(int j=0;j<10;j++) {
+            assert(field);
+            if(j==7) fprintf(bad,"%.17g ",clocks[i]);
+            else fprintf(bad,"%s%s",field,j==9?"":" ");
+            field=strtok(NULL," ");
+        }
+        while(fgets(line,sizeof(line),clean)) fputs(line,bad);
+        rewind(bad); assert(!growth_load(bad,&replay)); fclose(bad);
+        assert(!memcmp(&replay,&state,sizeof(state)));
+    }
+    fclose(clean);
+    mutant=state; mutant.time=2.75;
+    clean=tmpfile(); assert(clean && !growth_save(clean,&mutant));
+    assert(ftell(clean)==0);
+    assert(growth_step(&state,.25) && growth_step(&state,.001));
+    state.paused=true; assert(growth_step(&state,.19));
+    assert(growth_save(clean,&state)); rewind(clean);
+    assert(growth_load(clean,&replay)); fclose(clean);
+    assert(!memcmp(&state,&replay,sizeof(state)));
+    state.paused=replay.paused=false;
+    assert(growth_step(&state,.011) && growth_step(&replay,.011));
+    assert(!memcmp(&state,&replay,sizeof(state)));
+}
 int main(int argc,char **argv) {
     int steps=argc>1?atoi(argv[1]):400;
     assert(steps>=1 && steps<=10000);
@@ -36,6 +75,7 @@ int main(int argc,char **argv) {
     for(int kind=0;kind<4;kind++) {
         GrowthLaw law=growth_default_law((GrowthMaterial)kind);
         law_symmetry((GrowthMaterial)kind);
+        checkpoint_clock((GrowthMaterial)kind);
         assert(growth_initialize(&state,&law,42)); replay=state;
         GrowthMetrics seed,metrics; assert(growth_validate(&state,&seed));
         advance(&state,steps); advance(&replay,steps);
