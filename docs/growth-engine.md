@@ -46,6 +46,28 @@ app leaves the old file intact and starts a new Bismuth history in
 
 ### Viewer
 
+HOLD SCALE stops spin and backs the camera out to at least 1.7 times the
+current fit distance. The camera then stays there while the specimen grows.
+Drag, pinch and the zoom buttons still work. The existing clearance limit
+moves the eye if the crystal eventually reaches it. AUTO FIT or FIT resumes
+tracking the growing specimen. SPIN remains independent. The numeric camera
+distance and the growth step are shown on screen.
+
+Quartz also has a MIRROR button. The sign shows the current hand. Pause and
+hold the scale to compare the two at the same time and viewing angle. The
+button changes the sign in the growth law, reflects sample directions in the
+material frame, reverses winding and resamples the supporting planes. The
+next step uses that hand. SEED retains the choice. Switching hands clears the
+old comparison outline so that it never describes the opposite hand.
+
+The Android checkpoint now appends an optional CRYSTAL_VIEW_1 record to
+the growth data before the atomic rename. A relaunch restores the camera,
+spin, automatic fit, edge and display settings, with distance bounded for
+the new viewport. Old files without that record use the initial framing.
+The paused flag and Quartz hand remain part of the specimen. Touch contacts
+do not survive a restart. The first frame after a focus or pause transition
+discards the previous frame's elapsed time.
+
 The orange contour is a previous surface under the current rotation and
 projection. The first comparison uses the launch or restored surface. As the
 crystal grows the interval increases to keep the size change legible while
@@ -75,13 +97,20 @@ separately from the registered Android producer. The tests exercise
   nesting, time, reload and controls
 - [support order](../tests/supports.c), [Lua choices](../tests/preset.c) and
   [viewer behavior](../tests/viewer.c) including camera projection, input and
-  drawing calls
+  drawing calls. The restart test for each material holds the camera fixed,
+  saves at step 150, reloads paused, then resumes through step 200. It checks
+  the whole simulation against uninterrupted growth, along with a projected
+  extent and volume increase. Quartz also changes hand during the pause.
 - [offscreen GLES 2](../tests/gles.c) with the pinned drawing routines and
   the application frame function. This Linux component test needs Mesa EGL,
   GLES and software rasterization. At step 200 it checks 99 projections on
   each Halite ridge and all three hidden midpoints in both wireframe modes.
   It compares the orange outline with a separate solid render of step 150
-  on all four materials, within two pixels on each axis. It skips the HUD,
+  on all four materials, within two pixels on each axis. At Halite steps 150
+  and 200 it predicts RGB values for two interior points on each of three
+  faces at three rotations. A deliberate upload of averaged ridge normals
+  must break this check, and restoring the flat normals must repair it.
+  The offscreen test skips the HUD,
   Android lifecycle and touch backend.
 
 The new counterexamples are tracked in ai-ci

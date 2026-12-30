@@ -32,6 +32,64 @@ static unsigned char pixels[5][H*W*4];
 static void check(void) {
  GLenum gl_err=glGetError();if(gl_err)fprintf(stderr,"GL FAIL %d\n",gl_err); assert(gl_err==GL_NO_ERROR);
 }
+/* Predict two interior samples per visible face from a cube of half-width h.
+ * This uses the material law and the two specified lamps, never mesh normals
+ * or the candidate's generated edge list. */
+static int facet_errors(Model model,Camera3D camera,const CrystalSurface *net,
+                        const float rgba[4],float h,float yaw) {
+    model.transform=MatrixRotateY(yaw);
+    glClearColor(0,0,0,1);
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    crystal_frame(camera,model,net,NULL,0,0,false,NULL);
+    check();
+    Matrix view=MatrixLookAt(camera.position,camera.target,camera.up);
+    Matrix proj=MatrixPerspective(camera.fovy*DEG2RAD,(double)W/H,rlGetCullDistanceNear(),rlGetCullDistanceFar());
+    Vector3 key=Vector3Normalize((Vector3){-.4f,.6f,.9f});
+    Vector3 fill=Vector3Normalize((Vector3){.6f,.25f,-.7f});
+    int errors=0;
+    for(int axis=0;axis<3;axis++) {
+        float xyz[3]={0};
+        xyz[axis]=1;
+        Vector3 normal=Vector3Transform((Vector3){xyz[0],xyz[1],xyz[2]},model.transform);
+        assert(Vector3DotProduct(normal,camera.position)>h);
+        float light=.33f+.52f*fmaxf(0,Vector3DotProduct(normal,key))
+                        +.18f*fmaxf(0,Vector3DotProduct(normal,fill));
+        for(int side=-1;side<=1;side+=2) {
+            xyz[(axis+1)%3]=.85f*side;
+            Quaternion p={xyz[0]*h,xyz[1]*h,xyz[2]*h,1};
+            p=QuaternionTransform(QuaternionTransform(QuaternionTransform(p,model.transform),view),proj);
+            int x=(int)((p.x/p.w+1)*W/2), y=(int)((p.y/p.w+1)*H/2);
+            assert(x>=0 && x<W && y>=0 && y<H);
+            unsigned char pixel[4];
+            glReadPixels(x,y,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);check();
+            for(int c=0;c<3;c++) errors+=fabsf(pixel[c]-255*rgba[c]*light)>3;
+        }
+    }
+    return errors;
+}
+static void sharp_facets(Model model,Camera3D camera,const CrystalSurface *net,
+                         const float rgba[4],float h) {
+    Mesh *mesh=&model.meshes[0];
+    assert(update_raylib_mesh(mesh,net));
+    for(int turn=-1;turn<=1;turn++) assert(facet_errors(model,camera,net,rgba,h,turn*.15f)==0);
+    /* Mutate the actual normal buffer. At a ridge, the two adjoining faces
+     * now share the normalized sum of their normals, as on a smooth mesh. */
+    float smooth[GROWTH_FACES*9];
+    assert(mesh->vertexCount==GROWTH_FACES*3);
+    for(int i=0;i<mesh->vertexCount*3;i+=3) {
+        Vector3 n={0};
+        if(fabsf(mesh->vertices[i])>h-.0001f) n.x=copysignf(1,mesh->vertices[i]);
+        if(fabsf(mesh->vertices[i+1])>h-.0001f) n.y=copysignf(1,mesh->vertices[i+1]);
+        if(fabsf(mesh->vertices[i+2])>h-.0001f) n.z=copysignf(1,mesh->vertices[i+2]);
+        n=Vector3Normalize(n);
+        smooth[i]=n.x;smooth[i+1]=n.y;smooth[i+2]=n.z;
+    }
+    UpdateMeshBuffer(*mesh,2,smooth,sizeof(smooth),0);
+    int errors=facet_errors(model,camera,net,rgba,h,0);
+    assert(errors>0);
+    assert(update_raylib_mesh(mesh,net) && facet_errors(model,camera,net,rgba,h,0)==0);
+    printf("Halite half-width %.3f: 18 face samples; averaged-normal channel errors %d\n",h,errors);
+}
 int main(void) {
  EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);
  EGLint n=0, major=0, minor=0;
@@ -70,6 +128,10 @@ int main(void) {
   viewer_seed(&view,m.maximum_radius,W,H);model.transform=viewer_pose(&view,true,0,.02);
   Camera3D camera=viewer_camera(&view);
   CrystalClip clip=viewer_clip(view.zoom.distance,m.maximum_radius);rlSetClipPlanes(clip.near_plane,clip.far_plane);
+  if(k==GROWTH_HALITE) {
+    sharp_facets(model,camera,&past.outline,material_color,.84f);
+    sharp_facets(model,camera,&net,material_color,1.08f);
+  }
   for(int pass=0;pass<5;pass++){
    int renderMode=pass<2?1:pass==2?0:2;
    bool xrayEdges=pass==1, comparing=pass==4;

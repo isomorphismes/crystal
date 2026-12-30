@@ -38,6 +38,7 @@ typedef struct {
 GrowthLaw growth_default_law(GrowthMaterial material);
 bool growth_initialize(CrystalGrowth *state, const GrowthLaw *law, uint64_t seed);
 bool growth_step(CrystalGrowth *state, double delta_time);
+bool growth_mirror_quartz(CrystalGrowth *state);
 bool growth_validate(const CrystalGrowth *state, GrowthMetrics *metrics);
 bool growth_save(FILE *file,const CrystalGrowth *state);
 bool growth_load(FILE *file,CrystalGrowth *state);

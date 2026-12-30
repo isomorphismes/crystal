@@ -15,11 +15,11 @@ typedef struct {
     Vector2 position, second;
 } ViewInput;
 typedef enum { NO_ACTION, CLOSER, FARTHER, PAUSE_GROWTH, NEW_SEED, DEPTH,
-               FIT, SPIN, PAST, ALL_EDGES, MODE, VIEW_ACTION_COUNT } ViewAction;
+               FIT, SPIN, PAST, ALL_EDGES, MODE, HOLD_SCALE, MIRROR_HAND, VIEW_ACTION_COUNT } ViewAction;
 typedef struct {
     CrystalZoom zoom;
     float pitch, yaw, fit;
-    bool paused, spinning, automatic_fit, xray, show_past, show_all;
+    bool paused, spinning, automatic_fit, xray, show_past, show_all, quartz;
     int mode, active_id;
     ViewAction armed;
     Vector2 previous, origin;
@@ -27,6 +27,10 @@ typedef struct {
 } CrystalViewer;
 
 static inline Rectangle viewer_button(ViewAction action,int width,int height) {
+    if(action==HOLD_SCALE || action==MIRROR_HAND) {
+        float half=(width-24)/2.0f;
+        return (Rectangle){14+(action==MIRROR_HAND?half:0),height-232.0f,half-4,54};
+    }
     float cell=(width-24)/5.0f;
     int index=(int)action-1;
     return (Rectangle){14+cell*(index%5),height-164.0f+72*(index/5),cell-4,56};
@@ -98,6 +102,7 @@ static inline ViewAction viewer_input(CrystalViewer *v,ViewInput input,int width
         v->active_id=input.id;
         v->origin=v->previous=input.position;
         v->armed=viewer_hit(input.position,width,height);
+        if(v->armed==MIRROR_HAND && !v->quartz) v->armed=NO_ACTION;
         v->dragging=v->armed==NO_ACTION;
         return NO_ACTION;
     }
@@ -126,6 +131,18 @@ static inline ViewAction viewer_input(CrystalViewer *v,ViewInput input,int width
             v->automatic_fit=false;
             crystal_zoom_apply(z,z->distance*(action==CLOSER?.8f:1.25f)); break;
         case FIT: v->automatic_fit=true; crystal_zoom_apply(z,v->fit); break;
+        case HOLD_SCALE:
+            if(v->automatic_fit) {
+                /* Reserve room for visible growth, then keep this projection
+                 * until the viewer zooms or the near clearance is exhausted. */
+                v->automatic_fit=false;
+                v->spinning=false;
+                crystal_zoom_apply(z,fmaxf(z->distance,1.7f*v->fit));
+            } else {
+                v->automatic_fit=true;
+                crystal_zoom_apply(z,v->fit);
+            }
+            break;
         case SPIN: v->spinning=!v->spinning; break;
         case PAUSE_GROWTH: v->paused=!v->paused; break;
         case PAST: v->show_past=!v->show_past; break;
@@ -135,6 +152,28 @@ static inline ViewAction viewer_input(CrystalViewer *v,ViewInput input,int width
         default: break;
     }
     return action;
+}
+
+/* An optional trailer on the same atomic checkpoint restores the projection
+ * with the specimen. Older files end after the growth record. Pointer IDs
+ * and pending gestures belong exclusively to the running window. */
+static inline bool viewer_save(FILE *file,const CrystalViewer *v) {
+    return fprintf(file,"CRYSTAL_VIEW_1 %.9g %.9g %.9g %d %d %d %d %d %d\n",
+        v->zoom.distance,v->pitch,v->yaw,v->automatic_fit,v->spinning,
+        v->mode,v->xray,v->show_past,v->show_all)>0;
+}
+static inline bool viewer_restore(FILE *file,CrystalViewer *v) {
+    float distance,pitch,yaw;
+    int automatic,spinning,mode,xray,past,all;
+    if(fscanf(file," CRYSTAL_VIEW_1 %f %f %f %d %d %d %d %d %d",&distance,&pitch,&yaw,
+       &automatic,&spinning,&mode,&xray,&past,&all)!=9 ||
+       !isfinite(distance) || distance<=0 || !isfinite(pitch) || fabsf(pitch)>1.45f ||
+       !isfinite(yaw) || mode<0 || mode>2 || (unsigned)(automatic|spinning|xray|past|all)>1)
+        return false;
+    v->pitch=pitch; v->yaw=yaw; v->spinning=spinning; v->automatic_fit=automatic;
+    v->mode=mode; v->xray=xray; v->show_past=past; v->show_all=all;
+    crystal_zoom_apply(&v->zoom,automatic?fmaxf(distance,v->fit):distance);
+    return true;
 }
 
 /* DrawLine3D queues vertices. Width and depth are consumed at flush. */

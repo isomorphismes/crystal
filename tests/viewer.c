@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 #include "../app/src/main/cpp/crystal_growth_surface.h"
 #include "../app/src/main/cpp/crystal_viewer.h"
 
@@ -169,6 +170,80 @@ static void projection_and_history(void) {
     tap(&v,FIT);
     assert(fabsf(v.zoom.distance-.714127f)<1e-5f);
 }
+static void resume_comparison(GrowthMaterial kind) {
+    GrowthLaw law=growth_default_law(kind);
+    CrystalGrowth growth,restarted;
+    assert(growth_initialize(&growth,&law,22));
+    for(int i=0;i<150;i++) assert(growth_step(&growth,.02));
+    GrowthMetrics before,after;
+    assert(growth_validate(&growth,&before));
+    CrystalViewer v={.quartz=kind==GROWTH_QUARTZ,.spinning=true,.mode=2};
+    viewer_seed(&v,before.maximum_radius,576,1152);
+    tap(&v,HOLD_SCALE);
+    assert(!v.automatic_fit && !v.spinning);
+    tap(&v,PAUSE_GROWTH);
+    growth.paused=v.paused;
+    CrystalGrowth original=growth;
+    if(v.quartz) {
+        tap(&v,MIRROR_HAND);
+        assert(growth_mirror_quartz(&growth));
+        assert(growth.law.handedness==-1 && growth.time==original.time && growth.steps==original.steps);
+        for(int i=0;i<GROWTH_NODES;i++) {
+            GrowthVector a=original.position[i],b=growth.position[i];
+            assert(fabs(a.x-b.x)+fabs(a.y-b.y)+fabs(a.z+b.z)<1e-10);
+        }
+        CrystalGrowth twice=growth;
+        assert(growth_mirror_quartz(&twice));
+        for(int i=0;i<GROWTH_NODES;i++) assert(fabs(twice.position[i].z-original.position[i].z)<1e-10);
+    } else assert(!growth_mirror_quartz(&growth) && !memcmp(&original,&growth,sizeof(growth)));
+
+    /* A surviving finger must not change handedness or unlock the camera. */
+    for(int i=HOLD_SCALE;i<=MIRROR_HAND;i++) {
+        Rectangle r=viewer_button((ViewAction)i,576,1152);
+        float x=r.x+30,y=r.y+20;
+        assert(point(&v,VIEW_DOWN,1,x,y)==NO_ACTION);
+        ViewInput pair={.phase=VIEW_MOVE,.count=2,.id=1,.other=7,.position={x,y},.second={x+40,y}};
+        assert(viewer_input(&v,pair,576,1152)==NO_ACTION);
+        assert(point(&v,VIEW_MOVE,7,x+40,y)==NO_ACTION);
+        assert(point(&v,VIEW_UP,7,x+40,y)==NO_ACTION);
+    }
+    CrystalSurface surface;
+    assert(growth_surface(&growth,&surface));
+    float initial=projected_extent(&v,&surface,576,1152);
+    FILE *file=tmpfile();
+    assert(file && growth_save(file,&growth) && viewer_save(file,&v));
+    rewind(file);
+    CrystalViewer restored={.quartz=v.quartz};
+    assert(growth_load(file,&restarted));
+    viewer_seed(&restored,before.maximum_radius,576,1152);
+    assert(viewer_restore(file,&restored)); fclose(file);
+    assert(restarted.paused && !restored.automatic_fit && !restored.spinning);
+    assert(restored.zoom.distance==v.zoom.distance && restored.pitch==v.pitch && restored.yaw==v.yaw);
+    assert(restored.active_id<0 && restored.armed==NO_ACTION && !restored.zoom.pinching);
+    assert(growth_step(&restarted,.25) && !memcmp(&growth,&restarted,sizeof(growth)));
+    restored.paused=restarted.paused;
+    tap(&restored,PAUSE_GROWTH);
+    growth.paused=restarted.paused=restored.paused;
+    for(int i=0;i<50;i++) {
+        assert(growth_step(&restarted,.02) && growth_step(&growth,.02));
+        assert(growth_validate(&restarted,&after));
+        viewer_bounds(&restored,after.maximum_radius,576,1152);
+        assert(restored.zoom.distance==v.zoom.distance);
+    }
+    assert(!memcmp(&growth,&restarted,sizeof(growth)) && after.volume>before.volume*1.5);
+    assert(growth_surface(&restarted,&surface));
+    float end=projected_extent(&restored,&surface,576,1152);
+    assert(end>initial*1.1f && end<1);
+    printf("material %d fixed distance %.5g, extent %.5g -> %.5g, volume %.5g -> %.5g\n",
+           kind,v.zoom.distance,initial,end,before.volume,after.volume);
+    tap(&restored,HOLD_SCALE);
+    assert(restored.automatic_fit && restored.zoom.distance==restored.fit);
+    file=tmpfile();
+    assert(file);
+    fputs("CRYSTAL_VIEW_1 nan 0 0 0 0 0 0 0 0\n",file); rewind(file);
+    assert(!viewer_restore(file,&restored) && restored.zoom.distance==restored.fit);
+    fclose(file);
+}
 static void outline_clipping(void) {
     /* At y=0 this projected triangle covers x in (-1,1). Endpoints of
        the projected line at x=-2,+2 have camera depths 1 and 3. */
@@ -198,6 +273,7 @@ int main(void) {
     line_submission();
     input_sequences();
     projection_and_history();
+    for(int k=0;k<4;k++) resume_comparison((GrowthMaterial)k);
     outline_clipping();
     puts("PASS: gesture ownership, spin, growth pause, fit, projection and past contours");
     return 0;

@@ -371,6 +371,29 @@ static bool checkpoint_consistent(const CrystalGrowth *state) {
     }
     return true;
 }
+/* Change the law as well as the specimen. Reflect its existing sampling
+ * directions in the material frame and reverse winding. Resampling selects
+ * the new supporting planes even at ties, without advancing the clock. */
+bool growth_mirror_quartz(CrystalGrowth *state) {
+    if(!state || state->law.material!=GROWTH_QUARTZ || !checkpoint_consistent(state)) return false;
+    CrystalGrowth mirrored=*state;
+    mirrored.law.handedness=-state->law.handedness;
+    mirrored.plane_count=0;
+    if(!configure_planes(&mirrored)) return false;
+    GrowthVector axis=world(&state->law,(GrowthVector){0,0,1});
+    for(int i=0;i<GROWTH_NODES;i++) {
+        GrowthVector ray=state->direction[i];
+        mirrored.direction[i]=sub(ray,scale(axis,2*dot(ray,axis)));
+    }
+    for(int f=0;f<GROWTH_FACES;f++) {
+        mirrored.face[f].node[1]=state->face[f].node[2];
+        mirrored.face[f].node[2]=state->face[f].node[1];
+    }
+    sample_front(&mirrored,NULL);
+    if(!checkpoint_consistent(&mirrored)) return false;
+    *state=mirrored;
+    return true;
+}
 /* A bounded, versioned text checkpoint. Decimal round trips retain every
  * binary64 state value. Loading is transactional and validates the whole net. */
 bool growth_save(FILE *file,const CrystalGrowth *state) {
