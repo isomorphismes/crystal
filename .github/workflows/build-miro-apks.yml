@@ -144,6 +144,39 @@ jobs:
           path: ${{ runner.temp }}/candidates/
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: dilapidated-shed/ithon
+          ref: d6e83969f82512e920fb17b44326cb54f31d015c
+          path: ithon-interface
+          persist-credentials: false
+      - name: Enable accelerated emulation and install the frame reader
+        shell: /usr/bin/env ./.android-observer-tools/runtime/.build/grease/bin/grease {0}
+        run: |
+          set -eu -o pipefail
+          /usr/bin/ln -s "$[ENV.RUNNER_TEMP]/candidates" candidates
+          /usr/bin/sudo /usr/bin/apt-get update -qq
+          /usr/bin/sudo /usr/bin/apt-get install -y python3-pil acl
+          /usr/bin/sudo /usr/bin/setfacl -m "u:$(/usr/bin/id -u):rw" /dev/kvm
+          test -w /dev/kvm
+      - name: Exercise the four ARM64 packages through Android touch, capture and relaunch
+        uses: reactivecircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: PATH=/usr/bin:$PATH ITHON_PYTHON=/usr/bin/python3 ithon-interface/ithon tests/android_crystal_touch.pi
+      - name: Preserve screenshots and the last app log even on failure
+        if: always() && hashFiles('android-proof/**') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: crystal-android-replay
+          path: android-proof/
+          if-no-files-found: warn
+          retention-days: 14
   build-miro:
     runs-on: ubuntu-latest
     timeout-minutes: 35

@@ -1,0 +1,236 @@
+"""Interactive check for four test-signed ARM64 packages on an API 34 emulator."""
+import hashlib
+import json
+import math
+import subprocess
+import time
+from pathlib import Path
+from PIL import Image, ImageChops
+from builtins import abs, bool, dict, float, int, len, list, str, sum, RuntimeError
+
+OUT ∈ Path ← Path("android-proof")
+CERT ← "de9b1d47c5a65e6d46a204b79dd9ee566b9d3c9832ba81ebc4213d3392e92ff9"
+SOURCE ∈ str ← subprocess.check_output(["git","rev-parse","HEAD"]).decode().strip()
+
+def require(ok ∈ bool, reason ∈ str) → None:
+    if not ok:
+        raise RuntimeError(reason)
+
+def adb(args ∈ list[str]) → str:
+    command ∈ list[str] ← ["adb"]
+    command.extend(args)
+    reply ∈ bytes ← subprocess.check_output(command, timeout=60)
+    return reply.decode("utf-8",errors="replace").strip()
+
+def digest(path ∈ Path) → str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def install(material ∈ str, package ∈ str) → str:
+    stem ← "crystal-"+material+"-c67-arm64-v8a"
+    path ∈ Path ← Path("candidates").joinpath(stem+".apk")
+    receipt ∈ Path ← path.with_suffix(".receipt.tsv")
+    fields ∈ dict[str,str] ← dict()
+    lines ∈ list[str] ← receipt.read_text().splitlines()
+    for line in lines:
+        columns ∈ list[str] ← line.split("\t")
+        require(len(columns)==2 and not fields.__contains__(columns[0]),"malformed or duplicate receipt field")
+        fields[columns[0]] ← columns[1]
+    sha ∈ str ← digest(path)
+    require(fields["apk_sha256"]==sha and fields["source_commit"]==SOURCE,"wrong build")
+    require(fields["package"]==package and fields["abi"]=="arm64-v8a","wrong package or ABI")
+    require(fields["signer_cert_sha256"]==CERT,"wrong test certificate")
+    require("Success" in adb(["install",str(path)]),"fresh install failed")
+    located ∈ str ← adb(["shell","pm","path",package])
+    require(located.startswith("package:/data/app/") and located.endswith("/base.apk") and not located.__contains__("\n"),"unexpected APK location")
+    installed ∈ str ← adb(["shell","sha256sum",located[8:]])
+    require(installed.startswith(sha+" "),"installed bytes differ")
+    return sha
+
+def snapshot(tag ∈ str) → object:
+    path ∈ Path ← OUT.joinpath(tag+".png")
+    path.write_bytes(subprocess.check_output(["adb","exec-out","screencap","-p"],timeout=20))
+    img ∈ object ← Image.open(path).convert("RGB")
+    width ∈ int ← img.width
+    height ∈ int ← img.height
+    require(width==576 and height==1152,"unexpected viewport")
+    return img
+
+def controls(image ∈ object) → list[int]:
+    # Detect both bottom rows of DARKGRAY buttons instead of assuming no navigation inset.
+    gray ∈ object ← image.convert("L")
+    rows ∈ list[int] ← []
+    prior ← -5
+    for y in range(840,1152):
+        histogram ∈ list[int] ← gray.crop((0,y,576,y+1)).histogram()
+        hits ∈ int ← sum(histogram[76:85])
+        if hits>300:
+            if y-prior>3:
+                rows.append(y)
+            prior ← y
+    require(len(rows)>=2,"no visible controls")
+    spacing ∈ int ← rows[-1]-rows[-2]
+    require(55<=spacing and spacing<=76,"unrecognized button spacing")
+    first ∈ int ← int(spacing*0.39)
+    upper ∈ int ← int(spacing*0.57)
+    return [rows[-2]+first,rows[-2]-upper]
+
+def tap(x ∈ int,y ∈ int) → None:
+    adb(["shell","input","tap",str(x),str(y)])
+
+def read_log() → str:
+    return adb(["logcat","-d","-v","raw","CrystalState:I","*:S"])
+
+def number(field ∈ str) → int:
+    return int(field)
+
+def decimal(field ∈ str) → float:
+    return float(field)
+
+def magnitude(value ∈ float) → float:
+    return abs(value)
+
+def observe(package ∈ str, previous ∈ dict[str,str], key ∈ str, value ∈ str, steps ∈ int) → dict[str,str]:
+    # A transition must come from a later frame of the same live process.
+    now ∈ float ← time.monotonic()
+    deadline ∈ float ← now+20.
+    while now<deadline:
+        lines ∈ list[str] ← read_log().splitlines()
+        state ∈ dict[str,str] ← dict()
+        for line in lines:
+            if line.startswith("{"):
+                state ← json.loads(line)
+                require(state["schema"]=="crystal-state-v1" and state["source_commit"]==SOURCE and state["package"]==package,"unbound log")
+                require(state["geometry_result"]=="PASS","geometry failure")
+            elif line and not line.startswith("---------"):
+                raise RuntimeError("CrystalState error: "+line)
+        if state:
+            require(state["session"]!="" and state["session"]!="UNKNOWN","missing process session")
+            if previous:
+                require(previous["session"]==state["session"],"unrequested process restart")
+            matches ∈ bool ← state[key]==value
+            if key=="camera_distance":
+                matches ← state[key]!=previous[key]
+            if number(state["frame"])>number(previous.get("frame","0")) and matches and number(state["growth_steps"])>=steps:
+                require(magnitude(decimal(state["growth_time"])-number(state["growth_steps"])*0.02)<0.000001,"growth clock drift")
+                volume ∈ float ← decimal(state["growth_volume"])
+                require(math.isfinite(volume) and volume>0.,"invalid volume")
+                return state
+        time.sleep(0.15)
+        now ← time.monotonic()
+    raise RuntimeError(package+" missing transition: "+key+"="+value)
+
+def launch(package ∈ str) → None:
+    adb(["logcat","-c"])
+    adb(["shell","am","start","-W","-n",package+"/android.app.NativeActivity"])
+
+def compare(saved ∈ dict[str,str], current ∈ dict[str,str], keys ∈ list[str]) → None:
+    for key in keys:
+        require(saved[key]==current[key],"unexpected change to "+key+" ("+saved[key]+" vs "+current[key]+")")
+
+def specimen(tag ∈ str) → object:
+    # Omit all controls, status bars and captions. The darkest lit material
+    # still exceeds gray 35, while the background (18,20,25) does not.
+    time.sleep(0.4)
+    return snapshot(tag).crop((0,240,576,826))
+
+def coverage(image ∈ object) → int:
+    histogram ∈ list[int] ← image.convert("L").histogram()
+    count ∈ int ← sum(histogram[36:])
+    require(count>1000 and count<245000,"missing or clipped specimen")
+    return count
+
+def changed(a ∈ object, b ∈ object) → int:
+    histogram ∈ list[int] ← ImageChops.difference(a,b).convert("L").histogram()
+    return sum(histogram[10:])
+
+def exercise(material ∈ str) → str:
+    print("Testing",material,flush=True)
+    package ← "org.isomorphisms.crystal."+material
+    sha ∈ str ← install(material,package)
+    launch(package)
+    empty ∈ dict[str,str] ← dict()
+    running ∈ dict[str,str] ← observe(package,empty,"growth_paused","0",100)
+    rows ∈ list[int] ← controls(snapshot(material+"-running"))
+    tap(288,rows[0])
+    paused ∈ dict[str,str] ← observe(package,running,"frozen","1",100)
+    require(paused["spinning"]=="1" and paused["automatic_fit"]=="1","unexpected initial camera")
+    tap(144,rows[1])
+    locked ∈ dict[str,str] ← observe(package,paused,"automatic_fit","0",100)
+    require(locked["spinning"]=="0" and locked["growth_paused"]=="1","lock failed")
+    # Remove the history overlay for a direct silhouette comparison.
+    tap(288,rows[0]+72)
+    clean ∈ dict[str,str] ← observe(package,locked,"past_visible","0",100)
+    wide ∈ object ← specimen(material+"-locked")
+    tap(178,rows[0])
+    before ∈ dict[str,str] ← observe(package,clean,"camera_distance","changed",100)
+    frozen ∈ list[str] ← ["growth_steps","growth_time","growth_volume"]
+    pose ∈ list[str] ← ["yaw","pitch","camera_distance","automatic_fit","spinning"]
+    compare(paused,before,frozen)
+    require(before["frozen"]=="1" and before["growth_paused"]=="1","did not remain paused")
+    require(magnitude(decimal(before["camera_distance"])-1.25*decimal(clean["camera_distance"]))<0.001,"zoom distance")
+    baseline ∈ object ← specimen(material+"-before")
+    start ∈ int ← coverage(baseline)
+    require(start*10<coverage(wide)*8,"zoom did not shrink the picture")
+    tap(288,rows[0])
+    active ∈ dict[str,str] ← observe(package,before,"growth_paused","0",100)
+    time.sleep(1.1)
+    tap(288,rows[0])
+    after ∈ dict[str,str] ← observe(package,active,"frozen","1",number(before["growth_steps"])+5)
+    compare(before,after,pose)
+    require(decimal(after["growth_volume"])>decimal(before["growth_volume"]),"clock advanced without growth")
+    grown ∈ object ← specimen(material+"-after")
+    end ∈ int ← coverage(grown)
+    require(end>start*1.02,"no visible growth at fixed camera")
+    saved ∈ dict[str,str] ← after
+    reference ∈ object ← grown
+    if material=="quartz":
+        tap(432,rows[1])
+        saved ← observe(package,after,"handedness","-1",100)
+        compare(after,saved,pose)
+        compare(after,saved,["growth_steps","growth_time"])
+        reference ← specimen(material+"-mirrored")
+        require(changed(grown,reference)>150,"handedness affected only the label")
+    # Use the actual lifecycle callbacks to save, then discard all process memory.
+    adb(["shell","input","keyevent","KEYCODE_HOME"])
+    time.sleep(1.)
+    adb(["shell","am","force-stop",package])
+    OUT.joinpath(material+"-first.log").write_text(read_log()+"\n")
+    launch(package)
+    restored ∈ dict[str,str] ← observe(package,empty,"frozen","1",100)
+    require(restored["session"]!=saved["session"],"old session after force-stop")
+    compare(saved,restored,frozen)
+    compare(saved,restored,pose)
+    compare(saved,restored,["handedness","render_mode","all_edges","xray"])
+    replay ∈ object ← specimen(material+"-restored")
+    delta ∈ int ← changed(reference,replay)
+    require(delta<end*0.01,"relaunch lost the paused shape")
+    tap(398,rows[0])
+    seed ∈ dict[str,str] ← observe(package,restored,"growth_steps","0",0)
+    require(seed["frozen"]=="1" and seed["growth_time"]=="0" and magnitude(decimal(seed["camera_distance"])-2.6)<0.001,"seed did not reset paused framing")
+    specimen(material+"-seed")
+    adb(["shell","am","force-stop",package])
+    result ∈ str ← "\t".join([material,sha,before["growth_steps"],after["growth_steps"],before["growth_volume"],after["growth_volume"],before["camera_distance"],str(start),str(end),str(delta)])
+    print("PASS",result,flush=True)
+    return result+"\n"
+
+def main() → None:
+    OUT.mkdir(exist_ok=False)
+    serial ∈ str ← adb(["get-serialno"])
+    require(serial.startswith("emulator-") and (adb(["shell","getprop","ro.kernel.qemu"])=="1" or adb(["shell","getprop","ro.boot.qemu"])=="1"),"disposable emulator only")
+    require(adb(["shell","getprop","ro.build.version.sdk"])=="34","expected API 34")
+    abis ∈ str ← adb(["shell","getprop","ro.product.cpu.abilist"])
+    bridge ∈ str ← adb(["shell","getprop","ro.dalvik.vm.native.bridge"])
+    require("arm64-v8a" in abis and "x86_64" in abis and bridge!="" and bridge!="0","ARM64 native bridge unavailable")
+    OUT.joinpath("scope.tsv").write_text("source_commit\t"+SOURCE+"\napi\t34\nabis\t"+abis+"\nbridge\t"+bridge+"\nphysical_c67\tNOT_RUN\n")
+    adb(["shell","wm","size","576x1152"])
+    adb(["shell","settings","put","global","policy_control","immersive.full=*"])
+    time.sleep(1.)
+    ledger ← "material\tapk_sha256\tbefore_step\tafter_step\tbefore_volume\tafter_volume\tfixed_distance\tbefore_pixels\tafter_pixels\trestore_changed_pixels\n"
+    for material in ["halite","quartz","bismuth","pyrite"]:
+        try:
+            ledger ← ledger+exercise(material)
+            OUT.joinpath("results.tsv").write_text(ledger)
+        finally:
+            OUT.joinpath(material+"-last.log").write_text(read_log()+"\n")
+
+main()
