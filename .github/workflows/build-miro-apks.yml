@@ -145,7 +145,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: isomorphisms/catfood
-          ref: 498c1a6f40c475ebce1889cab782be0251a8b96b
+          ref: 9a969aa19d581af947304d84f4f4999c84a9175b
           path: .paired-catfood
           fetch-depth: 0
           persist-credentials: false
@@ -185,7 +185,7 @@ jobs:
           /usr/bin/sha256sum --check --strict "$evidence/executables.sha256"
           "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-34' 'build-tools;35.0.0'
           cd "$fp"
-          /usr/bin/env GREASE_BINARY="$[ENV.GREASE]" ANDROID_NDK_HOME="$sdk/ndk/27.2.12479018" ANDROID_BUILD_TOOLS="$sdk/build-tools/35.0.0" AICI_ANDROID_BUILD_TOOLS="$sdk/build-tools/35.0.0" /usr/bin/python3 "$fp/scripts/run-pipeline-legacy.py" android-native-apk-candidate --runs-root "$[ENV.RUNNER_TEMP]/crystal-fp"
+          /usr/bin/env -u PYTHONPATH -u PYTHONHOME GREASE_BINARY="$[ENV.GREASE]" ANDROID_NDK_HOME="$sdk/ndk/27.2.12479018" ANDROID_BUILD_TOOLS="$sdk/build-tools/35.0.0" AICI_ANDROID_BUILD_TOOLS="$sdk/build-tools/35.0.0" /usr/bin/python3 "$fp/scripts/run-pipeline-legacy.py" android-native-apk-candidate --runs-root "$[ENV.RUNNER_TEMP]/crystal-fp"
       - name: Retain pipeline evidence and completed plans
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
