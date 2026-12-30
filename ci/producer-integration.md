@@ -1,9 +1,36 @@
-# MIRO producer integration candidate
+# Paired Android candidates
+
+Each mineral has a Cat Food application contract under `ci/android-*.tsv`.
+The workflow selects the exact application commit and runs Flexible Pipes'
+`android-native-apk-candidate` pipeline. The registry invokes
+[`build-paired.grease`](../.github/scripts/build-paired.grease) once for all
+four minerals. It builds the same source and pinned materials for both targets.
+
+| Phone | File for each of halite, quartz, bismuth and pyrite | Native payload |
+| --- | --- | --- |
+| MIRO A1 | `crystal-<mineral>-miro-armeabi-v7a.apk` | ELF32 ARMv7 |
+| C67 | `crystal-<mineral>-c67-arm64-v8a.apk` | ELF64 AArch64 |
+
+The recipe checks all eight ELF files and refuses swapped targets or
+opposite-architecture payloads with rewritten digests. It repeats nine
+packager rejection cases for each ABI. The canonical packager signs version
+18 with the pinned public test fixture. Each APK must contain exactly the
+native bytes inspected for that material and ABI. Each has a packager receipt
+and an AI-CI test-lane receipt. The recipe moves the candidates into place
+only after all eight pass.
+
+Flexible Pipes asks Cat Food to check both APKs against the same plan for
+each package. The workflow retains plans and pipeline records separately
+from the test APKs. The API 34 emulator exercises the ARM64 set only.
+Physical execution and compatibility with an installed signer remain open.
+The separate registered deployment check still applies to delivery.
+
+## Earlier MIRO producer work
 
 The application C/Lua/raylib code is preserved. `build-miro.ysh` uses pinned
 NDK r27c direct compile/link stages and verifies the existing build-toolchain
 contract with the NDK-built host kernel before build effects. Lua archive bytes
-and raylib commit are pinned; each attempt uses private scratch. All three
+and raylib commit are pinned; each attempt uses private scratch. The three historical
 variants retain strip sizes and native digests. `package-miro.ysh` invokes the
 single canonical Android-NDK packager; it does not implement a second one.
 

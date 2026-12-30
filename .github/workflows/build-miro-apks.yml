@@ -46,7 +46,7 @@ jobs:
           ref: 5c80279dfcee565f4e999d2b1f97feb966b8efd3
           path: .native-checks
           persist-credentials: false
-      - name: Compile and link the four ARM64 candidates without packaging
+      - name: Reproduce the native verifier and reject a changed byte
         shell: /usr/bin/env ./.android-observer-tools/runtime/.build/grease/bin/grease {0}
         run: |
           set -eu -o pipefail
@@ -106,20 +106,21 @@ jobs:
           fi
           test ! -e "$work/altered-native"
           echo 'Altered verifier rejected before native output'
-          /usr/bin/env ANDROID_NDK_ROOT="$ndk" AICI_HOST_VERIFIERS="$native_verifier" AICI_POLICY_ROOT="$policy" "$grease" .github/scripts/build-miro.ysh arm64-v8a "$work/crystal-native" .materials
-          /usr/bin/cat "$work/crystal-native/materials.tsv" "$work/crystal-native/sizes.tsv"
+          printf 'AICI_HOST_VERIFIERS=%s\n' "$native_verifier" >> "$[ENV.GITHUB_ENV]"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: isomorphisms/android-NDK
           # The approved direct packager matching the producer's v1 schema.
           ref: 11edd1e0d9748d7c618413ec9f5afad52049046a
           path: .diagnostic-packager
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: isomorphisms/ai-ci
           ref: 1231e751431a924376be8873466dd3685ee0f9a5
           path: .diagnostic-policy
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -132,29 +133,75 @@ jobs:
       - name: Qualify ICK for the test policy's host verifier
         id: policy-ick
         uses: isomorphisms/ai-ci/ick-host@4ea071a96239f3a29ca6d98454feb59947d87cfe
-      - name: Verify four ARM64 diagnostic APKs with the registered public test identity
-        shell: /usr/bin/env ./.android-observer-tools/runtime/.build/grease/bin/grease {0}
-        env:
-          CRYSTAL_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          ICK: ${{ steps.policy-ick.outputs.compiler }}
-          ICK_FLAGS: ${{ steps.policy-ick.outputs.link_flags }}
-        run: |
-          set -eu -o pipefail
-          "$[ENV.ANDROID_HOME]/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-34'
-          "$[ENV.GREASE]" .github/scripts/diagnostic-c67.grease
-      - name: Retain package tests for emulator replay only
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: crystal-c67-diagnostics
-          path: ${{ runner.temp }}/candidates/
-          if-no-files-found: error
-          retention-days: 14
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: dilapidated-shed/ithon
           ref: d6e83969f82512e920fb17b44326cb54f31d015c
           path: ithon-interface
           persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          # Keep this checkout free of the dependency trees used by host tests.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: .paired-source
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: isomorphisms/catfood
+          ref: 498c1a6f40c475ebce1889cab782be0251a8b96b
+          path: .paired-catfood
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: isomorphisms/flexible-pipes
+          ref: 380d1e45f6030458888b3c5bbc49820477defc3f
+          path: .paired-pipes
+          persist-credentials: false
+      - name: Build four A1 and C67 pairs through Flexible Pipes and check all eight APKs
+        shell: /usr/bin/env ./.android-observer-tools/runtime/.build/grease/bin/grease {0}
+        env:
+          FP_ANDROID_REPOSITORY: isomorphismes/crystal
+          FP_ANDROID_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          FP_ANDROID_APP_ROOT: ${{ github.workspace }}/.paired-source
+          FP_CATFOOD_CHECKOUT: ${{ github.workspace }}/.paired-catfood
+          FP_ANDROID_NDK_CHECKOUT: ${{ github.workspace }}/.diagnostic-packager
+          FP_AICI_CHECKOUT: ${{ github.workspace }}/.diagnostic-policy
+          FP_ANDROID_OUTPUT_DIR: ${{ runner.temp }}/candidates
+          CRYSTAL_MATERIALS: ${{ github.workspace }}/.materials
+          CRYSTAL_TEST_FIXTURE: ${{ github.workspace }}/.diagnostic-signer
+          AICI_POLICY_ROOT: ${{ github.workspace }}/.native-checks
+          ICK: ${{ steps.policy-ick.outputs.compiler }}
+          ICK_FLAGS: ${{ steps.policy-ick.outputs.link_flags }}
+          ITHON: ${{ github.workspace }}/ithon-interface/ithon
+          ITHON_PYTHON: /usr/bin/python3
+        run: |
+          set -eu -o pipefail
+          var sdk = ENV.ANDROID_HOME
+          var fp = "$[ENV.GITHUB_WORKSPACE]/.paired-pipes"
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-34' 'build-tools;35.0.0'
+          cd "$fp"
+          /usr/bin/env GREASE_BINARY="$[ENV.GREASE]" ANDROID_NDK_HOME="$sdk/ndk/27.2.12479018" ANDROID_BUILD_TOOLS="$sdk/build-tools/35.0.0" AICI_ANDROID_BUILD_TOOLS="$sdk/build-tools/35.0.0" /usr/bin/python3 "$fp/scripts/run-pipeline-legacy.py" android-native-apk-candidate --runs-root "$[ENV.RUNNER_TEMP]/crystal-fp"
+      - name: Retain pipeline evidence and completed plans
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: crystal-pair-checks
+          path: |
+            ${{ runner.temp }}/candidates/paired/
+            ${{ runner.temp }}/crystal-fp/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Retain all four pairs of test builds for verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: crystal-a1-c67-diagnostics
+          path: |
+            ${{ runner.temp }}/candidates/*.apk
+            ${{ runner.temp }}/candidates/*.tsv
+            ${{ runner.temp }}/candidates/*.sha256
+          if-no-files-found: error
+          retention-days: 14
       - name: Enable accelerated emulation and install the frame reader
         shell: /usr/bin/env ./.android-observer-tools/runtime/.build/grease/bin/grease {0}
         run: |

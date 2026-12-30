@@ -93,13 +93,14 @@ viewing rays against each hand’s 18 analytical planes and uses only the
 pixels where their predictions differ, away from rasterized edges. A
 repeated positive-hand frame must fail the negative-hand comparison.
 
-On the ARM64 diagnostic path, the workflow builds four version 18 test
-APKs with the registered public test fixture. It checks the exact payload
-and the Android producer test receipt before the API 34 touch replay.
+The [paired workflow](../ci/producer-integration.md) builds four version 18
+test APKs per phone with the registered public test fixture. It checks
+the native payloads, Android producer test receipts and each A1/C67 pair
+before the API 34 touch replay of the ARM64 set.
 ICK compiles the policy kernel, including its assignment syntax. The
 application is still built by the recorded NDK recipe. An emulator replay
 can exercise launch, zoom, fixed-scale growth and relaunch. It cannot
-establish physical C67 behavior, compatible replacement of an installed
+establish physical A1 or C67 behavior, compatible replacement of an installed
 APK, or deployment of the separate production service.
 
 The [host runner](../tests/run-host.ysh) checks the NDK and dependency pins.
@@ -279,9 +280,8 @@ Neither this depth-pass repair nor shader appearance has displayed-device
 acceptance.
 
 At the native-only checkpoint, independent AI-CI mathematical/producer acceptance
-was PENDING. The approved FP
-Android registry currently lists only Wegert, and its producer requires an ICK
-object/paired recipe that Crystal does not have. No dummy object, new operation
+was PENDING. The FP Android registry then listed only Wegert, and its
+producer required an ICK object and paired recipe that Crystal lacked. No dummy object, new operation
 authority or policy exception was supplied. That checkpoint listed three
 existing Crystal test identities. Installed C67 package
 and certificate compatibility has not been observed. The earlier original-key
