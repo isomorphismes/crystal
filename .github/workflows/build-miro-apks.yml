@@ -152,7 +152,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: isomorphisms/flexible-pipes
-          ref: 380d1e45f6030458888b3c5bbc49820477defc3f
+          ref: 4bb435c65ad5ce9e356af8646db5c08bf932e721
           path: .paired-pipes
           persist-credentials: false
       - name: Build four A1 and C67 pairs through Flexible Pipes and check all eight APKs
