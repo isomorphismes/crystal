@@ -130,9 +130,6 @@ jobs:
           sparse-checkout: _/build/app/wegert-debug.keystore
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Qualify ICK for the test policy's host verifier
-        id: policy-ick
-        uses: isomorphisms/ai-ci/ick-host@4ea071a96239f3a29ca6d98454feb59947d87cfe
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: dilapidated-shed/ithon
@@ -171,14 +168,21 @@ jobs:
           CRYSTAL_MATERIALS: ${{ github.workspace }}/.materials
           CRYSTAL_TEST_FIXTURE: ${{ github.workspace }}/.diagnostic-signer
           AICI_POLICY_ROOT: ${{ github.workspace }}/.native-checks
-          ICK: ${{ steps.policy-ick.outputs.compiler }}
-          ICK_FLAGS: ${{ steps.policy-ick.outputs.link_flags }}
+          # android-observer-grease already qualifies ICK via ick-host@32cb45b.
+          ICK: ${{ runner.temp }}/ick-host-stage/bin/gcc
+          ICK_FLAGS: -fno-link-libatomic
           ITHON: ${{ github.workspace }}/ithon-interface/ithon
           ITHON_PYTHON: /usr/bin/python3
         run: |
           set -eu -o pipefail
           var sdk = ENV.ANDROID_HOME
           var fp = "$[ENV.GITHUB_WORKSPACE]/.paired-pipes"
+          # Verify the observer's own source and executable records before reuse.
+          var evidence = "$[ENV.RUNNER_TEMP]/android-observer-grease"
+          /usr/bin/grep -Fxq "$(printf 'ick\tfbe86e23d55cfec2000c08e61deea2a407fd7175')" "$evidence/sources.tsv"
+          test -x "$[ENV.ICK]"
+          /usr/bin/grep -Fxq "$(/usr/bin/sha256sum "$[ENV.ICK]")" "$evidence/executables.sha256"
+          /usr/bin/sha256sum --check --strict "$evidence/executables.sha256"
           "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-34' 'build-tools;35.0.0'
           cd "$fp"
           /usr/bin/env GREASE_BINARY="$[ENV.GREASE]" ANDROID_NDK_HOME="$sdk/ndk/27.2.12479018" ANDROID_BUILD_TOOLS="$sdk/build-tools/35.0.0" AICI_ANDROID_BUILD_TOOLS="$sdk/build-tools/35.0.0" /usr/bin/python3 "$fp/scripts/run-pipeline-legacy.py" android-native-apk-candidate --runs-root "$[ENV.RUNNER_TEMP]/crystal-fp"
