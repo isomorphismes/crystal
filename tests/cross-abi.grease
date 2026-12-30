@@ -1,0 +1,31 @@
+#!/usr/bin/env grease
+# A copied opposite-ABI ELF must fail even if its size and digest are updated.
+set -eu -o pipefail
+test "$#" = 3 || exit 2
+var phone = "$1"
+var companion = "$2"
+var output = "$3"
+var inspect = "$(/usr/bin/dirname $(/usr/bin/readlink -f "$0"))/../.github/scripts/inspect-miro-native.ysh"
+var grease = ENV.GREASE
+/usr/bin/mkdir -m 700 "$output"
+printf 'abi\tcase\tresult\n' > "$output/results.tsv"
+proc reject_wrong_abi(abi, original, opposite) {
+  if "$grease" "$inspect" "$opposite" "$output/$abi-wrong-target" "$abi" > "$output/$abi-target.log" 2>&1; then
+    echo "accepted opposite ABI for $abi" >&2; exit 1
+  fi
+  /usr/bin/grep -Fq 'unexpected native receipt ABI' "$output/$abi-target.log"
+  printf '%s\twrong-target\tPASS\n' "$abi" >> "$output/results.tsv"
+  var fake = "$output/$abi-relabeled"
+  /usr/bin/mkdir -p "$fake/native/halite"
+  /usr/bin/cp "$original/materials.tsv" "$fake/"
+  /usr/bin/cp "$opposite/native/halite/libcrystal.so" "$fake/native/halite/"
+  /usr/bin/awk -F '\t' -v abi="$abi" 'BEGIN{OFS=FS} $1=="halite"{$2=abi} {print}' "$opposite/sizes.tsv" > "$fake/sizes.tsv"
+  if "$grease" "$inspect" "$fake" "$output/$abi-fake" "$abi" > "$output/$abi-fake.log" 2>&1; then
+    echo "accepted relabeled payload for $abi" >&2; exit 1
+  fi
+  /usr/bin/grep -Fq "wrong ELF class or machine for halite on $abi" "$output/$abi-fake.log"
+  printf '%s\trelabeled-opposite-ELF\tPASS\n' "$abi" >> "$output/results.tsv"
+}
+reject_wrong_abi armeabi-v7a "$phone" "$companion"
+reject_wrong_abi arm64-v8a "$companion" "$phone"
+/usr/bin/cat "$output/results.tsv"

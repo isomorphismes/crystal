@@ -1,0 +1,61 @@
+#!/usr/bin/env grease
+# Recover the exact October verifier only. No package installation, service
+# deployment, replacement pin or invocation of an unrecognized executable.
+set -eu -o pipefail
+test "$#" = 3
+var policy = "$1"
+var ndk = "$2"
+var output = "$3"
+test ! -e "$output"
+var llvm = "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+var expected = 'afeb8280faeb853ddcc9ef4ee5b5a88e21aec894e312868c3f345017693aa3a3'
+var libc_pin = '511f825ee075610ac9c0f7f91e2c13de2000d0f7b859f6461137e809a0a009d0'
+test $(/usr/bin/git -C "$policy" rev-parse HEAD) = 5c80279dfcee565f4e999d2b1f97feb966b8efd3
+var retained = "$policy/android-producer/qualification/s4/host-materials.sha256"
+for file in "$llvm/clang-18" "$llvm/ld.lld" "$policy/src/aici.c"; do
+  var identity = $(/usr/bin/sha256sum "$file" | /usr/bin/awk '{print $1}')
+  /usr/bin/grep -q "^$identity  " "$retained"
+done
+/usr/bin/grep -q "^$expected  .*/aici\$" "$retained"
+/usr/bin/grep -q "^$libc_pin  .*/libc.so.6\$" "$retained"
+/usr/bin/mkdir "$output"
+# Noble's signed snapshot at 2026-01-01 reproduced the retained ELF on
+# run 52609303433. Validate all five packages before unpacking as data.
+var scripts = $(/usr/bin/dirname "$0")
+var work = "$output/20260101"
+/usr/bin/mkdir -p "$work/lists/partial" "$work/cache" "$work/sysroot"
+/usr/bin/cp "$scripts/verifier-packages.sha256" "$work/"
+var archive = "https://snapshot.ubuntu.com/ubuntu/20260101T000000Z"
+for suite in noble noble-updates noble-security; do
+  printf 'deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] %s %s main\n' "$archive" "$suite" >> "$work/sources.list"
+done
+var options = ['-o', "Dir::Etc::sourcelist=$work/sources.list", '-o', 'Dir::Etc::sourceparts=-', '-o', "Dir::State::lists=$work/lists", '-o', 'Dir::State::status=/dev/null', '-o', "Dir::Cache=$work/cache", '-o', 'Acquire::Languages=none', '-o', 'Acquire::Retries=1', '-o', 'Acquire::https::Timeout=20', '-o', 'APT::Update::Error-Mode=any']
+/usr/bin/apt-get @options update -qq
+pushd "$work"
+/usr/bin/apt-get @options download libc6:amd64 libc6-dev linux-libc-dev libgcc-s1 libgcc-13-dev
+/usr/bin/sha256sum --strict -c verifier-packages.sha256
+/usr/bin/cat verifier-packages.sha256
+var packages = glob("*.deb")
+test "$[len(packages)]" = 5
+for pkg in (packages) {
+  /usr/bin/dpkg-deb -x "$pkg" sysroot
+}
+popd
+var libc = "$work/sysroot/usr/lib/x86_64-linux-gnu/libc.so.6"
+var observed = $(/usr/bin/sha256sum "$libc" | /usr/bin/awk '{print $1}')
+test "$observed" = "$libc_pin"
+var sysroot = "$work/sysroot"
+if test ! -e "$sysroot/lib"; then /usr/bin/ln -s usr/lib "$sysroot/lib"; fi
+if test ! -e "$sysroot/lib64"; then /usr/bin/ln -s usr/lib64 "$sysroot/lib64"; fi
+var runtime = "$sysroot/usr/lib/gcc/x86_64-linux-gnu/13"
+var cc = ["$llvm/clang-18", '--target=x86_64-linux-gnu', "--sysroot=$sysroot", "--gcc-install-dir=$runtime"]
+var cflags = ['-std=c17', '-Wall', '-Wextra', '-Werror', '-O2']
+@cc @cflags -E -P "$policy/src/aici.c" -o "$work/aici.i"
+@cc @cflags -c -MD -MF "$work/aici.dependencies" "$policy/src/aici.c" -o "$work/aici.o"
+@cc -rtlib=libgcc -unwindlib=libgcc --ld-path="$llvm/ld.lld" -Wl,--trace "$work/aici.o" -o "$work/aici" > "$work/link.txt"
+/usr/bin/cat "$work/link.txt" "$work/aici.dependencies"
+/usr/bin/sha256sum "$work/aici.i" "$work/aici.o" "$work/aici" "$runtime/crtbeginS.o" "$runtime/crtendS.o" "$sysroot/usr/lib/x86_64-linux-gnu/Scrt1.o"
+setvar observed = $(/usr/bin/sha256sum "$work/aici" | /usr/bin/awk '{print $1}')
+test "$observed" = "$expected"
+/usr/bin/cp "$work/aici" "$output/aici"
+echo 'Matching host verifier recovered from signed snapshot 20260101'

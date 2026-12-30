@@ -1,0 +1,81 @@
+#!/usr/bin/env grease
+set -eu -o pipefail
+test "$#" = 3 || { echo 'expected NEW_OUTPUT RAYLIB_SOURCE LUA_ARCHIVE' >&2; exit 2; }
+var output = "$1"
+var ray = "$2"
+var archive = "$3"
+var script = $(/usr/bin/readlink -f "$0")
+var tests = $(/usr/bin/dirname "$script")
+var ndk = ENV.ANDROID_NDK_ROOT
+var cc = "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang-18"
+var ld = "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/ld.lld"
+test $(/usr/bin/sha256sum "$cc" | /usr/bin/awk '{print $1}') = a871130d810536f7bb924c8aeaff57c66de27bed9b13d0ccafba25fdcc8bd02d
+test $(/usr/bin/sha256sum "$ld" | /usr/bin/awk '{print $1}') = c4a7473d3b8a99a32335616838af2aa85c6333091abeab423be2a905ff5f288c
+test $(/usr/bin/git --no-replace-objects -C "$ray" rev-parse HEAD) = dbc56a87da87d973a9c5baa4e7438a9d20121d28
+test ! -e "$output"
+/usr/bin/mkdir -m 700 "$output"
+test $(/usr/bin/sha256sum "$archive" | /usr/bin/awk '{print $1}') = 4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae
+/usr/bin/tar --no-same-owner -xzf "$archive" -C "$output"
+printf 'case\texpected\tresult\n' > "$output/results.tsv"
+var src = "$tests/../app/src/main/cpp"
+for unit in diagnostic_state geometry supports material_surface hopper viewer growth growth_render; do
+  # Growth and its float/render adapter use the same application translation units.
+  "$cc" --target=x86_64-linux-gnu --sysroot=/ -rtlib=libgcc -unwindlib=libgcc "--ld-path=$ld" -std=c99 -O2 -Wall -Wextra -Werror -DRAYMATH_STATIC_INLINE -ffunction-sections -fdata-sections -Wl,--gc-sections "-I$ray/src" "$tests/$unit.c" "$tests/../app/src/main/cpp/crystal_growth.c" "$tests/../app/src/main/cpp/crystal_growth_surface.c" "$tests/../app/src/main/cpp/crystal_model.c" "$tests/../app/src/main/cpp/crystal_render.c" -lm -o "$output/$unit"
+  "$output/$unit" > "$output/$unit.tsv"
+  /usr/bin/cat "$output/$unit.tsv"
+  printf '%s\tindependent assertions\tPASS\n' "$unit" >> "$output/results.tsv"
+done
+var lua = "$output/lua-5.4.8/src"
+# Build the Lua core without interpreter and bytecode compiler entry points.
+var objects = "$output/lua-core"
+/usr/bin/mkdir "$objects"
+for source in @[glob("$lua/*.c")]; do
+  var base = $(/usr/bin/basename "$source" .c)
+  case "$base" in lua|luac) continue ;; esac
+  "$cc" --target=x86_64-linux-gnu --sysroot=/ -std=c99 -O2 -c "$source" -o "$objects/$base.o"
+done
+"$cc" --target=x86_64-linux-gnu --sysroot=/ -rtlib=libgcc -unwindlib=libgcc "--ld-path=$ld" -std=c99 -O2 "-I$ray/src" "-I$lua" "$tests/preset.c" "$src/crystal_growth.c" @[glob("$objects/*.o")] -lm -o "$output/preset"
+"$output/preset"
+printf 'preset\tLua selection and package identity\tPASS\n' >> "$output/results.tsv"
+# Test the drawing functions from this exact raylib revision. Keep Android
+# lifecycle and the window backend outside this software GL component check.
+for symbol in BeginMode3D EndMode3D LoadShaderFromMemory IsShaderValid GetShaderLocation GetShaderLocationAttrib SetShaderValue SetShaderValueV; do
+  /usr/bin/sed -n -E "/^[A-Za-z]+ $symbol[(]/,/^[}]/p" "$ray/src/rcore.c" >> "$output/raycalls.h"
+done
+for symbol in DrawLine3D LoadModelFromMesh UploadMesh UpdateMeshBuffer DrawMesh LoadMaterialDefault DrawModel DrawModelEx; do
+  /usr/bin/sed -n -E "/^[A-Za-z]+ $symbol[(]/,/^[}]/p" "$ray/src/rmodels.c" >> "$output/raycalls.h"
+done
+test $(/usr/bin/sha256sum "$output/raycalls.h" | /usr/bin/awk '{print $1}') = 6b5be8514960c3e71042eafbc077fd6f4a8f112400f04b1912352193801acba1
+"$cc" --target=x86_64-linux-gnu --sysroot=/ -rtlib=libgcc -unwindlib=libgcc "--ld-path=$ld" -std=c99 -O2 -D_GNU_SOURCE -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2 -DRAYMATH_STATIC_INLINE -ffunction-sections -fdata-sections -Wl,--gc-sections "-I$output" "-I$src" "-I$ray/src" "-I$lua" "$tests/gles.c" "$src/crystal_growth.c" "$src/crystal_growth_surface.c" "$src/crystal_model.c" "$src/crystal_render.c" @[glob("$objects/*.o")] -lm -l:libEGL.so.1 -l:libGLESv2.so.2 -o "$output/gles"
+/usr/bin/env EGL_PLATFORM=surfaceless MESA_GLES_VERSION_OVERRIDE=2.0 LIBGL_ALWAYS_SOFTWARE=1 "$output/gles" > "$output/gles.tsv"
+/usr/bin/cat "$output/gles.tsv"
+printf 'gles\tsoftware GL ridge visibility and prior silhouette\tPASS\n' >> "$output/results.tsv"
+"$output/growth" 10000 > "$output/growth-long.tsv"
+"$cc" --target=x86_64-linux-gnu --sysroot=/ -fsyntax-only -std=c99 "-I$ray/src" "-I$output/lua-5.4.8/src" "$tests/../app/src/main/cpp/crystal.c" "$tests/../app/src/main/cpp/crystal_render.c" "$tests/../app/src/main/cpp/crystal_model.c" "$tests/../app/src/main/cpp/crystal_growth.c" "$tests/../app/src/main/cpp/crystal_growth_surface.c"
+printf 'growth-long\t10000 steps per material\tPASS\napplication-syntax\tpinned headers\tPASS\n' >> "$output/results.tsv"
+for kind in 0 1 2 3; do
+  "$cc" --target=aarch64-linux-android21 -fsyntax-only -std=c99 -DPLATFORM_ANDROID "-DCRYSTAL_KIND=$kind" "-I$ray/src" "-I$output/lua-5.4.8/src" "-I$ndk/sources/android/native_app_glue" "$tests/../app/src/main/cpp/crystal.c" "$tests/../app/src/main/cpp/crystal_render.c" "$tests/../app/src/main/cpp/crystal_model.c" "$tests/../app/src/main/cpp/crystal_growth.c" "$tests/../app/src/main/cpp/crystal_growth_surface.c"
+done
+printf 'c67-application-syntax\tfour ARM64 material variants, not linking or execution\tPASS\n' >> "$output/results.tsv"
+ulimit -c 0
+proc reject_mutation(name, unit, target, replacement, diagnostic) {
+  var work = "$output/$name"
+  /usr/bin/mkdir "$work"
+  /usr/bin/cp "$src/crystal_growth.c" "$work/"
+  /usr/bin/sed "$replacement" "$src/$target" > "$work/$target"
+  "$cc" --target=x86_64-linux-gnu --sysroot=/ -rtlib=libgcc -unwindlib=libgcc "--ld-path=$ld" -std=c99 -O2 -DRAYMATH_STATIC_INLINE -ffunction-sections -fdata-sections -Wl,--gc-sections "-I$src" "-I$ray/src" "$tests/$unit.c" "$work/crystal_growth.c" "$src/crystal_growth_surface.c" "$src/crystal_model.c" -lm -o "$work/test"
+  if "$work/test" > "$work/test.log" 2>&1; then
+    echo "mutation unexpectedly passed: $name" >&2; exit 1
+  fi
+  /usr/bin/grep -Fq "$diagnostic" "$work/test.log"
+  printf '%s\tintended assertion rejects mutant\tPASS\n' "$name" >> "$output/results.tsv"
+}
+reject_mutation constant-speeds growth crystal_growth.c 's/state->law.speed\[family\]/1.0/' 'fabs(axis-1.08)'
+reject_mutation erased-handedness growth crystal_growth.c 's/state->law.handedness\*\.12/.12/' 'fabs(right-left)'
+reject_mutation erased-diploidal growth crystal_growth.c 's/=2\*first;/=first;/' 'diploidal_difference>10'
+reject_mutation dropped-tie supports crystal_growth.c 's/else if(distance<second)/else if(distance<second || second==closest)/' 'fabs(a[1]-result[1])'
+reject_mutation spherical-output material_surface crystal_growth.c 's/state->position\[node\]=scale/if(state->law.material==GROWTH_QUARTZ || state->law.material==GROWTH_PYRITE) radius=state->law.seed_radius+state->law.baseline*state->time; state->position[node]=scale/' 'worst_fit < tolerance'
+reject_mutation one-node hopper crystal_hopper.h 's/if(state->law.hopper/if(node==0 \&\& state->law.hopper/' 'nested(state,1,top)==3'
+/usr/bin/sha256sum "$cc" "$ld" "$script" "$archive" @[glob("$tests/*.c")] @[glob("$src/*.c")] @[glob("$src/*.h")] > "$output/materials.sha256"
+/usr/bin/cat "$output/growth-long.tsv"
+/usr/bin/cat "$output/results.tsv"

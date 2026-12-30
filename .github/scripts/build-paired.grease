@@ -1,0 +1,136 @@
+#!/usr/bin/env grease
+# One paired Flexible Pipes candidate, four independent package identities.
+# Only the public Android test fixture is admitted. Keep the final output
+# absent until all eight APKs and both crossed-ABI controls have passed.
+set -eu -o pipefail
+test "$#" = 1 || { echo 'expected NEW_ABSOLUTE_OUTPUT' >&2; exit 2; }
+var destination = "$1"
+case "$destination" in /*) ;; *) echo 'absolute output required' >&2; exit 2 ;; esac
+test ! -e "$destination" && test ! -L "$destination" || { echo 'fresh output required' >&2; exit 1; }
+var root = ENV.FP_ANDROID_APP_ROOT
+var head = ENV.FP_ANDROID_SOURCE_SHA
+var grease = ENV.GREASE
+var ndk = ENV.ANDROID_NDK_HOME
+var packager = ENV.FP_ANDROID_NDK_CHECKOUT
+var policy = ENV.FP_AICI_CHECKOUT
+var fixture = ENV.CRYSTAL_TEST_FIXTURE
+var materials = ENV.CRYSTAL_MATERIALS
+test "$[ENV.FP_ANDROID_REPOSITORY]" = isomorphismes/crystal
+test "$(/usr/bin/readlink -f "$0")" = "$root/.github/scripts/build-paired.grease"
+test "$(/usr/bin/readlink -f "$ndk")" = "$(/usr/bin/readlink -f "$[ENV.ANDROID_HOME]/ndk/27.2.12479018")"
+test $(/usr/bin/git -C "$[ENV.AICI_POLICY_ROOT]" rev-parse HEAD) = 5c80279dfcee565f4e999d2b1f97feb966b8efd3
+/usr/bin/git -C "$root" diff --quiet HEAD -- .github/scripts app android ci tests
+/usr/bin/git -C "$policy" diff --quiet HEAD -- android-producer android-signing src contracts
+var policy_ref = '1231e751431a924376be8873466dd3685ee0f9a5'
+var packager_ref = '11edd1e0d9748d7c618413ec9f5afad52049046a'
+var fixture_ref = '89dcfb840cec1a66ee04c7f7404954cbd6c09839'
+var public_key_file = '_/build/app/wegert-debug.keystore'
+var signer = 'de9b1d47c5a65e6d46a204b79dd9ee566b9d3c9832ba81ebc4213d3392e92ff9'
+test $(/usr/bin/git -C "$root" rev-parse HEAD) = "$head"
+test $(/usr/bin/git -C "$policy" rev-parse HEAD) = "$policy_ref"
+test $(/usr/bin/git -C "$packager" rev-parse HEAD) = "$packager_ref"
+test $(/usr/bin/git -C "$fixture" rev-parse HEAD) = "$fixture_ref"
+test $(/usr/bin/git hash-object "$fixture/$public_key_file") = 7dc3fd0f38608bfcfe8e6942c8b2d183557b6396
+proc require_field(file, field, value) {
+  /usr/bin/awk -F '\t' -v key="$field" -v expected="$value" '$1==key { seen++; if(NF!=2 || "x"$2!="x"expected) bad=1 } END { if (seen!=1 || bad) exit 1 }' "$file" || {
+    echo "wrong or duplicate $field in $file" >&2
+    exit 1
+  }
+}
+
+# Bind every package to the exact Cat Food inputs before running a compiler.
+test "$destination" = "$[ENV.FP_ANDROID_OUTPUT_DIR]"
+for mineral in halite quartz bismuth pyrite; do
+  var identity = "org.isomorphisms.crystal.$mineral"
+  var plan = "$[ENV.FP_ANDROID_PLANS]/$identity/android-plan.tsv"
+  var digest = $(/usr/bin/sha256sum "$root/ci/android-$mineral.tsv" | /usr/bin/awk '{print $1}')
+  require_field "$plan" source_sha "$head"
+  require_field "$plan" contract_sha256 "$digest"
+  require_field "$plan" package_id "$identity"
+  require_field "$plan" launcher_label "Crystal $mineral"
+  require_field "$plan" min_sdk 21
+  require_field "$plan" packaging split
+  /usr/bin/awk -F '\t' '
+    $1=="phone" {a++; if(NF!=5 || $3!="armeabi-v7a" || $4!="required" || $5!="not_run") bad=1}
+    $1=="c67" {c++; if(NF!=5 || $3!="arm64-v8a" || $4!="required" || $5!="not_run") bad=1}
+    END {if(a!=1 || c!=1 || bad)exit 1}' "$plan" || {
+    echo "expected both phone targets for $identity" >&2
+    exit 1
+  }
+done
+
+setglobal ENV.ANDROID_NDK_ROOT = ndk
+setglobal ENV.GREASE_BIN = grease
+var work = $(/usr/bin/mktemp -d "$destination.build.XXXXXXXX")
+trap --add EXIT { /usr/bin/rm -r "$work" }
+setglobal ENV.RUNNER_TEMP = work
+var stage = "$work/paired"
+/usr/bin/mkdir "$stage"
+# The policy's check.sh calls cc twice. The kernel includes ICK assignments.
+# Scope its compiler name to that one child and keep the policy checkout intact.
+var compiler = ENV.ICK
+test -x "$compiler"
+test "$[ENV.ICK_FLAGS]" = '-fno-link-libatomic'
+var adapter = "$work/policy-compiler"
+/usr/bin/mkdir -m 700 "$adapter"
+/usr/bin/printf '#!%s\nset -eu -o pipefail\nexec "$[ENV.ICK]" -fno-link-libatomic "$@"\n' "$grease" > "$adapter/cc"
+/usr/bin/chmod 700 "$adapter/cc"
+
+# Both builds consume the same immutable application, materials and verifier.
+for abi in armeabi-v7a arm64-v8a; do
+  "$grease" "$root/.github/scripts/build-miro.ysh" "$abi" "$work/$abi" "$materials"
+  require_field "$work/$abi/materials.tsv" source_commit "$head"
+  require_field "$work/$abi/materials.tsv" abi "$abi"
+  "$grease" "$root/.github/scripts/inspect-miro-native.ysh" "$work/$abi" "$work/$abi-elf" "$abi"
+  "$grease" "$root/tests/package-inputs.grease" "$work/$abi" "$packager" "$work/$abi-rejections"
+done
+"$grease" "$root/tests/cross-abi.grease" "$work/armeabi-v7a" "$work/arm64-v8a" "$work/cross-abi"
+/usr/bin/cp "$work/cross-abi/results.tsv" "$stage/cross-abi.tsv"
+
+proc package_target(target, abi) {
+  var build = "$work/$abi"
+  var out = "$work/$target-packaged"
+  # These are public Android test fixture constants. Do not use production keys.
+  /usr/bin/env ANDROID_KEYSTORE="$fixture/$public_key_file" ANDROID_KEYSTORE_TYPE=PKCS12 ANDROID_KEY_ALIAS=wegert-debug ANDROID_STORE_PASSWORD=wegert-debug ANDROID_KEY_PASSWORD=wegert-debug ANDROID_EXPECTED_CERT_SHA256="$signer" "$grease" "$root/.github/scripts/package-miro.ysh" "$build" "$out" 18 "$packager"
+  for material in halite quartz bismuth pyrite; do
+    var base = "$out/crystal-$material-$target-$abi"
+    var apk = "$base.apk"
+    var receipt = "$base.receipt.tsv"
+    var checked = "$base.aici.tsv"
+    var package = "org.isomorphisms.crystal.$material"
+    var payload = "$build/native/$material/libcrystal.so"
+    var native_hash = $(/usr/bin/sha256sum "$payload" | /usr/bin/awk '{print $1}')
+    var apk_hash = $(/usr/bin/sha256sum "$apk" | /usr/bin/awk '{print $1}')
+    require_field "$receipt" abi "$abi"
+    require_field "$receipt" source_commit "$head"
+    require_field "$receipt" native_sha256 "$native_hash"
+    require_field "$receipt" package "$package"
+    require_field "$receipt" version_code 18
+    require_field "$receipt" signer_cert_sha256 "$signer"
+    require_field "$receipt" apk_sha256 "$apk_hash"
+    /usr/bin/unzip -p "$apk" "lib/$abi/libcrystal.so" | /usr/bin/cmp - "$payload"
+    # Use the checker at its own declared Bash boundary. Its authority check
+    # verifies both pins against the project branches before inspecting bytes.
+    /usr/bin/env PATH="$adapter:$[ENV.PATH]" AICI_POLICY_REF="$policy_ref" AICI_APK="$apk" AICI_ROOT="$root" AICI_PACKAGER_ROOT="$packager" AICI_PACKAGER_RECEIPT="$receipt" AICI_EXPECTED_ABI="$abi" AICI_SIGNING_LANE=test AICI_REQUIRE_NO_DEX=true AICI_RECEIPT_OUTPUT="$checked" /usr/bin/bash "$policy/android-producer/check.sh"
+    require_field "$checked" result PASS
+    require_field "$checked" signing_lane test
+    require_field "$checked" abi "$abi"
+    require_field "$checked" version_code 18
+    require_field "$checked" signer_cert_sha256 "$signer"
+    require_field "$checked" policy_commit "$policy_ref"
+    require_field "$checked" packager_commit "$packager_ref"
+    require_field "$checked" package "$package"
+    require_field "$checked" apk_sha256 "$apk_hash"
+    require_field "$checked" update_identity_result NOT_VERIFIED
+  done
+  /usr/bin/cp "$work/$abi-elf/results.tsv" "$stage/$target-native-inspection.tsv"
+  /usr/bin/cp "$work/$abi-rejections/results.tsv" "$stage/$target-input-rejections.tsv"
+  for record in acceptance.tsv packages.tsv stages.tsv sizes.tsv materials.tsv application-sources.sha256; do
+    /usr/bin/mv "$out/$record" "$stage/$target-$record"
+  done
+  /usr/bin/mv @[glob("$out/*.apk")] @[glob("$out/*.receipt.tsv")] @[glob("$out/*.aici.tsv")] "$stage/"
+}
+package_target miro armeabi-v7a
+package_target c67 arm64-v8a
+/usr/bin/mv -T "$stage" "$destination"
+echo 'Crystal test lane verified four A1 and four C67 candidates. Independent companion admission, replacement and device execution are separate.'

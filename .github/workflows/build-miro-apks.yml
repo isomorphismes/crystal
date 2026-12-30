@@ -1,0 +1,253 @@
+name: Crystal growth and qualified MIRO producer
+on:
+  pull_request:
+    branches: [crystal]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-geometry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: functorial-games/raylib
+          ref: dbc56a87da87d973a9c5baa4e7438a9d20121d28
+          path: .materials/raylib
+          persist-credentials: false
+      - name: Acquire pinned observer runtime
+        uses: isomorphisms/ai-ci/.github/actions/android-observer-grease@1231e751431a924376be8873466dd3685ee0f9a5
+      - name: Run geometry, camera and mutation tests plus ARM64 syntax checks
+        shell: /usr/bin/env ./.android-observer-tools/runtime/.build/grease/bin/grease {0}
+        env:
+          CRYSTAL_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu -o pipefail
+          var expected = ENV.CRYSTAL_HEAD
+          var grease = ENV.GREASE
+          test $(/usr/bin/git rev-parse HEAD) = "$expected"
+          var sdk = ENV.ANDROID_HOME
+          var work = ENV.RUNNER_TEMP
+          /usr/bin/sudo /usr/bin/apt-get install -y libegl-dev libgles-dev libgl1-mesa-dri
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.2.12479018'
+          /usr/bin/curl --fail --location --retry 3 -o .materials/lua-5.4.8.tar.gz https://www.lua.org/ftp/lua-5.4.8.tar.gz
+          /usr/bin/env ANDROID_NDK_ROOT="$sdk/ndk/27.2.12479018" "$grease" tests/run-host.ysh "$work/crystal-host" .materials/raylib .materials/lua-5.4.8.tar.gz
+      - name: Check out the verifier revision for the native recipe
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: isomorphisms/ai-ci
+          ref: 5c80279dfcee565f4e999d2b1f97feb966b8efd3
+          path: .native-checks
+          persist-credentials: false
+      - name: Reproduce the native verifier and reject a changed byte
+        shell: /usr/bin/env ./.android-observer-tools/runtime/.build/grease/bin/grease {0}
+        run: |
+          set -eu -o pipefail
+          var grease = ENV.GREASE
+          var sdk = ENV.ANDROID_HOME
+          var work = ENV.RUNNER_TEMP
+          var root = ENV.GITHUB_WORKSPACE
+          var policy = "$root/.native-checks"
+          var ndk = "$sdk/ndk/27.2.12479018"
+          test $(/usr/bin/git -C "$policy" rev-parse HEAD) = 5c80279dfcee565f4e999d2b1f97feb966b8efd3
+          /usr/bin/env ANDROID_NDK_ROOT="$ndk" "$grease" "$policy/android-producer/build-host-verifiers.ysh" "$work/verifiers"
+          /usr/bin/cat "$work/verifiers/materials.sha256"
+          # Keep the published verifier pin. Record actual linker inputs and
+          # reproduce the kernel against the declared GCC 13 host runtime when
+          # Clang's default search selects a different host installation.
+          var native_verifier = "$work/verifiers"
+          var expected = 'afeb8280faeb853ddcc9ef4ee5b5a88e21aec894e312868c3f345017693aa3a3'
+          var observed = $(/usr/bin/sha256sum "$native_verifier/aici" | /usr/bin/awk '{print $1}')
+          if test "$observed" != "$expected"; then
+            var llvm = "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+            var runtime = '/usr/lib/gcc/x86_64-linux-gnu/13'
+            setvar native_verifier = "$work/kernel-gcc13-runtime"
+            /usr/bin/mkdir "$native_verifier"
+            /usr/bin/dpkg-query -W libc6 libc6-dev libgcc-13-dev
+            "$llvm/clang-18" --target=x86_64-linux-gnu --sysroot=/ --ld-path="$llvm/ld.lld" -rtlib=libgcc -unwindlib=libgcc -std=c17 -Wall -Wextra -Werror -O2 '-###' "$policy/src/aici.c" -o "$native_verifier/aici"
+            "$llvm/clang-18" --target=x86_64-linux-gnu --sysroot=/ --gcc-install-dir="$runtime" --ld-path="$llvm/ld.lld" -rtlib=libgcc -unwindlib=libgcc -std=c17 -Wall -Wextra -Werror -O2 -MD -MF "$native_verifier/aici.dependencies" -Wl,--trace "$policy/src/aici.c" -o "$native_verifier/aici"
+            /usr/bin/sha256sum "$native_verifier/aici" "$runtime/crtbeginS.o" "$runtime/crtendS.o" /usr/lib/x86_64-linux-gnu/Scrt1.o
+            setvar observed = $(/usr/bin/sha256sum "$native_verifier/aici" | /usr/bin/awk '{print $1}')
+            if test "$observed" != "$expected"; then
+              setvar native_verifier = "$work/kernel-archived-runtime"
+              "$grease" .github/scripts/recover-verifier.grease "$policy" "$ndk" "$native_verifier"
+            fi
+            test $(/usr/bin/sha256sum "$native_verifier/aici" | /usr/bin/awk '{print $1}') = "$expected"
+            # Re-run the pinned kernel fixtures on the exact executable to be used.
+            var tab = $(printf '\t')
+            while IFS="$tab" read -r result contract fixture diagnostic; do
+              case "$result" in \#*|'') continue ;; esac
+              if "$native_verifier/aici" verify "$policy/$contract" "$policy/$fixture" > "$native_verifier/case.log" 2>&1; then
+                test "$result" = pass || { echo "false acceptance: $fixture" >&2; exit 1; }
+              else
+                test "$result" = fail || { echo "false rejection: $fixture" >&2; exit 1; }
+                /usr/bin/grep -Fq "$diagnostic" "$native_verifier/case.log"
+              fi
+            done < "$policy/tests/cases.tsv"
+          fi
+          # Exercise the actual consumer with one changed byte, then the
+          # same source, inputs and verified executable. No altered ELF may
+          # reach native compilation.
+          var altered = "$work/altered-verifier"
+          /usr/bin/mkdir "$altered"
+          /usr/bin/cp "$native_verifier/aici" "$altered/aici"
+          printf 'X' >> "$altered/aici"
+          /usr/bin/sha256sum "$altered/aici"
+          if /usr/bin/env ANDROID_NDK_ROOT="$ndk" AICI_HOST_VERIFIERS="$altered" AICI_POLICY_ROOT="$policy" "$grease" .github/scripts/build-miro.ysh arm64-v8a "$work/altered-native" .materials; then
+            echo 'Unexpected acceptance of altered verifier' >&2
+            exit 1
+          fi
+          test ! -e "$work/altered-native"
+          echo 'Altered verifier rejected before native output'
+          printf 'AICI_HOST_VERIFIERS=%s\n' "$native_verifier" >> "$[ENV.GITHUB_ENV]"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: isomorphisms/android-NDK
+          # The approved direct packager matching the producer's v1 schema.
+          ref: 11edd1e0d9748d7c618413ec9f5afad52049046a
+          path: .diagnostic-packager
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: isomorphisms/ai-ci
+          ref: 1231e751431a924376be8873466dd3685ee0f9a5
+          path: .diagnostic-policy
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: isomorphismes/wegert
+          ref: 89dcfb840cec1a66ee04c7f7404954cbd6c09839
+          path: .diagnostic-signer
+          sparse-checkout: _/build/app/wegert-debug.keystore
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: dilapidated-shed/ithon
+          ref: d6e83969f82512e920fb17b44326cb54f31d015c
+          path: ithon-interface
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          # Keep this checkout free of the dependency trees used by host tests.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: .paired-source
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: isomorphisms/catfood
+          ref: 9a969aa19d581af947304d84f4f4999c84a9175b
+          path: .paired-catfood
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: isomorphisms/flexible-pipes
+          ref: 4bb435c65ad5ce9e356af8646db5c08bf932e721
+          path: .paired-pipes
+          persist-credentials: false
+      - name: Build four A1 and C67 pairs through Flexible Pipes and check all eight APKs
+        shell: /usr/bin/env ./.android-observer-tools/runtime/.build/grease/bin/grease {0}
+        env:
+          FP_ANDROID_REPOSITORY: isomorphismes/crystal
+          FP_ANDROID_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          FP_ANDROID_APP_ROOT: ${{ github.workspace }}/.paired-source
+          FP_CATFOOD_CHECKOUT: ${{ github.workspace }}/.paired-catfood
+          FP_ANDROID_NDK_CHECKOUT: ${{ github.workspace }}/.diagnostic-packager
+          FP_AICI_CHECKOUT: ${{ github.workspace }}/.diagnostic-policy
+          FP_ANDROID_OUTPUT_DIR: ${{ runner.temp }}/candidates
+          CRYSTAL_MATERIALS: ${{ github.workspace }}/.materials
+          CRYSTAL_TEST_FIXTURE: ${{ github.workspace }}/.diagnostic-signer
+          AICI_POLICY_ROOT: ${{ github.workspace }}/.native-checks
+          # android-observer-grease already qualifies ICK via ick-host@32cb45b.
+          ICK: ${{ runner.temp }}/ick-host-stage/bin/gcc
+          ICK_FLAGS: -fno-link-libatomic
+          ITHON: ${{ github.workspace }}/ithon-interface/ithon
+          ITHON_PYTHON: /usr/bin/python3
+        run: |
+          set -eu -o pipefail
+          var sdk = ENV.ANDROID_HOME
+          var fp = "$[ENV.GITHUB_WORKSPACE]/.paired-pipes"
+          # Verify the observer's own source and executable records before reuse.
+          var evidence = "$[ENV.RUNNER_TEMP]/android-observer-grease"
+          /usr/bin/grep -Fxq "$(printf 'ick\tfbe86e23d55cfec2000c08e61deea2a407fd7175')" "$evidence/sources.tsv"
+          test -x "$[ENV.ICK]"
+          /usr/bin/grep -Fxq "$(/usr/bin/sha256sum "$[ENV.ICK]")" "$evidence/executables.sha256"
+          /usr/bin/sha256sum --check --strict "$evidence/executables.sha256"
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-34' 'build-tools;35.0.0'
+          cd "$fp"
+          /usr/bin/env -u PYTHONPATH -u PYTHONHOME GREASE_BINARY="$[ENV.GREASE]" ANDROID_NDK_HOME="$sdk/ndk/27.2.12479018" ANDROID_BUILD_TOOLS="$sdk/build-tools/35.0.0" AICI_ANDROID_BUILD_TOOLS="$sdk/build-tools/35.0.0" /usr/bin/python3 "$fp/scripts/run-pipeline-legacy.py" android-native-apk-candidate --runs-root "$[ENV.RUNNER_TEMP]/crystal-fp"
+      - name: Retain pipeline evidence and completed plans
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: crystal-pair-checks
+          path: |
+            ${{ runner.temp }}/candidates/paired/
+            ${{ runner.temp }}/crystal-fp/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Retain all four pairs of test builds for verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: crystal-a1-c67-diagnostics
+          path: |
+            ${{ runner.temp }}/candidates/*.apk
+            ${{ runner.temp }}/candidates/*.tsv
+            ${{ runner.temp }}/candidates/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Enable accelerated emulation and install the frame reader
+        shell: /usr/bin/env ./.android-observer-tools/runtime/.build/grease/bin/grease {0}
+        run: |
+          set -eu -o pipefail
+          /usr/bin/ln -s "$[ENV.RUNNER_TEMP]/candidates" candidates
+          /usr/bin/sudo /usr/bin/apt-get update -qq
+          /usr/bin/sudo /usr/bin/apt-get install -y python3-pil acl
+          /usr/bin/sudo /usr/bin/setfacl -m "u:$(/usr/bin/id -u):rw" /dev/kvm
+          test -w /dev/kvm
+      - name: Exercise the four ARM64 packages through Android touch, capture and relaunch
+        uses: reactivecircus/android-emulator-runner@1dcd0090116d15e7c562f8db72807de5e036a4ed
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none
+          script: PATH=/usr/bin:$PATH ITHON_PYTHON=/usr/bin/python3 ithon-interface/ithon tests/android_crystal_touch.pi
+      - name: Preserve screenshots and the last app log even on failure
+        if: always() && hashFiles('android-proof/**') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: crystal-android-replay
+          path: android-proof/
+          if-no-files-found: warn
+          retention-days: 14
+  build-miro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Require registered producer deployment
+        shell: sh
+        run: |
+          test -x /opt/catfood/bin/ithon && test -f /opt/flexible-pipes/current/scripts/run-pipeline || { echo '::error::BLOCKED: registered Android operation is not deployed'; exit 1; }
+      - name: Submit explicit candidate source to the registered producer
+        shell: /opt/catfood/bin/grease {0}
+        env:
+          REQUEST_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          /opt/catfood/bin/ithon /opt/flexible-pipes/current/scripts/crystal-build-request.pi --ref "$REQUEST_REF" --output "$RUNNER_TEMP/crystal-request.json"
+          python3 /opt/flexible-pipes/current/scripts/run-pipeline android-native-apk --request "$RUNNER_TEMP/crystal-request.json" --runs-root "$RUNNER_TEMP/crystal-runs"
+# This repository does not deploy policy or choose a historical release.
+# Final consumer publication uses Cat Food's authenticated deliver-apk.ysh.
+# Emulator/MIRO replacement, pinch-zoom and wireframe need separate evidence.

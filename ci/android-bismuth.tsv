@@ -1,0 +1,8 @@
+schema	catfood-android-application-v1
+repository	isomorphismes/crystal
+package_id	org.isomorphisms.crystal.bismuth
+launcher_label	Crystal bismuth
+min_sdk	21
+packaging	split
+armeabi-v7a	supported
+arm64-v8a	supported

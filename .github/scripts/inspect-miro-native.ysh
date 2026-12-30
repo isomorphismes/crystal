@@ -1,0 +1,57 @@
+#!/usr/bin/env grease
+set -eu -o pipefail
+# Consumer-side native inspection only; no producer/signing/device authority.
+test "$#" = 3 || { echo 'expected NATIVE_BUILD NEW_OUTPUT EXPECTED_ABI' >&2; exit 2; }
+var build = "$1"
+var output = "$2"
+var abi = "$3"
+var class = ''
+var machine = ''
+case "$abi" in
+  armeabi-v7a) setvar class = 'ELF32'
+    setvar machine = 'ARM'
+    ;;
+  arm64-v8a) setvar class = 'ELF64'
+    setvar machine = 'AArch64'
+    ;;
+  *) echo 'unsupported phone ABI' >&2; exit 1 ;;
+esac
+test ! -e "$output" || exit 1
+var reader = "$[ENV.ANDROID_NDK_ROOT]/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+test $(/usr/bin/sha256sum "$reader" | /usr/bin/awk '{print $1}') = a8bd1b1d548f30cf582a025bf42d63ce225a861e8ad35006a722c27e0a4b3a8c
+/usr/bin/awk -F '\t' -v abi="$abi" '$1=="abi"{count++;if(NF!=2||$2!=abi)exit 1}END{if(count!=1)exit 1}' "$build/materials.tsv" || {
+  echo 'unexpected native receipt ABI' >&2
+  exit 1
+}
+/usr/bin/mkdir -m 700 "$output"
+printf 'material\tclass\tmachine\tnative_activity\tdependencies\tresult\n' > "$output/results.tsv"
+for material in halite quartz bismuth pyrite; do
+  var library = "$build/native/$material/libcrystal.so"
+  var digest = $(/usr/bin/sha256sum "$library" | /usr/bin/awk '{print $1}')
+  /usr/bin/awk -F '\t' -v material="$material" -v digest="$digest" -v abi="$abi" '$1==material{count++;if(NF!=5||$2!=abi||$5!=digest)exit 1}END{if(count!=1)exit 1}' "$build/sizes.tsv"
+  var report = "$output/$material.elf.txt"
+  /usr/bin/env -i PATH=/usr/bin:/bin "$reader" --wide --file-header --program-headers --dynamic --dyn-syms --arch-specific "$library" > "$report"
+  /usr/bin/awk -v class="$class" -v machine="$machine" '
+    $1=="Class:" && $2==class {actual_class++}
+    $1=="Machine:" && $2==machine {actual_machine++}
+    END {if(actual_class!=1 || actual_machine!=1) exit 1}' "$report" || {
+    echo "wrong ELF class or machine for $material on $abi" >&2
+    exit 1
+  }
+  if test "$abi" = armeabi-v7a; then
+    /usr/bin/grep -Eq 'Description: ARM v7$' "$report"
+  fi
+  /usr/bin/grep -Eq 'Type: +DYN ' "$report"
+  /usr/bin/grep -Eq '\(SONAME\).*\[libcrystal.so\]' "$report"
+  /usr/bin/awk '$NF=="ANativeActivity_onCreate"&&$4=="FUNC"&&$5=="GLOBAL"&&$6=="DEFAULT"&&$7~/^[0-9]+$/{found++}END{if(found!=1)exit 1}' "$report"
+  /usr/bin/awk '$1=="GNU_STACK"{found++;if($7!="RW")exit 1}END{if(found!=1)exit 1}' "$report"
+  if /usr/bin/grep -Eq '\((TEXTREL|RPATH|RUNPATH)\)' "$report"; then
+    echo "unsupported dynamic tag: $material" >&2; exit 1
+  fi
+  # The NativeActivity payload requires only Android platform libraries.
+  /usr/bin/awk '/\(NEEDED\)/{split($0,a,"\\[");split(a[2],b,"\\]");name=b[1];if(name!~/^lib(android|log|EGL|GLESv2|OpenSLES|dl|m|c)\.so$/)exit 1;seen[name]++}END{if(!seen["libandroid.so"]||!seen["libEGL.so"]||!seen["libGLESv2.so"]||!seen["libc.so"])exit 1}' "$report"
+  printf '%s\t%s\t%s\tEXPORTED\tAndroid-platform-only\tPASS\n' "$material" "$class" "$machine" >> "$output/results.tsv"
+done
+/usr/bin/sha256sum "$reader" > "$output/reader.sha256"
+/usr/bin/cat "$output/results.tsv"
+echo 'Native inspection only: APK, signing, installation and displayed geometry are NOT_VERIFIED'
