@@ -1,0 +1,67 @@
+#!/usr/bin/env grease
+# Exercise the approved public test fixture. The deployment job and its
+# independent promotion decision remain separate.
+set -eu -o pipefail
+var root = ENV.GITHUB_WORKSPACE
+var work = ENV.RUNNER_TEMP
+var build = "$work/crystal-native"
+var out = "$work/candidates"
+var packager = "$root/.diagnostic-packager"
+var policy = "$root/.diagnostic-policy"
+var fixture = "$root/.diagnostic-signer"
+var grease = ENV.GREASE
+var head = ENV.CRYSTAL_HEAD
+var policy_ref = '1231e751431a924376be8873466dd3685ee0f9a5'
+var packager_ref = '11edd1e0d9748d7c618413ec9f5afad52049046a'
+var fixture_ref = '89dcfb840cec1a66ee04c7f7404954cbd6c09839'
+var public_key_file = '_/build/app/wegert-debug.keystore'
+var signer = 'de9b1d47c5a65e6d46a204b79dd9ee566b9d3c9832ba81ebc4213d3392e92ff9'
+test $(/usr/bin/git -C "$root" rev-parse HEAD) = "$head"
+test $(/usr/bin/git -C "$policy" rev-parse HEAD) = "$policy_ref"
+test $(/usr/bin/git -C "$packager" rev-parse HEAD) = "$packager_ref"
+test $(/usr/bin/git -C "$fixture" rev-parse HEAD) = "$fixture_ref"
+test $(/usr/bin/git hash-object "$fixture/$public_key_file") = 7dc3fd0f38608bfcfe8e6942c8b2d183557b6396
+proc require_field(file, field, value) {
+  /usr/bin/awk -F '\t' -v key="$field" -v expected="$value" '$1==key { seen++; if(NF!=2 || "x"$2!="x"expected) bad=1 } END { if (seen!=1 || bad) exit 1 }' "$file" || {
+    echo "wrong or duplicate $field in $file" >&2
+    exit 1
+  }
+}
+require_field "$build/materials.tsv" source_commit "$head"
+require_field "$build/materials.tsv" abi arm64-v8a
+var ndk = "$[ENV.ANDROID_HOME]/ndk/27.2.12479018"
+/usr/bin/env ANDROID_NDK_ROOT="$ndk" "$grease" "$root/.github/scripts/inspect-miro-native.ysh" "$build" "$work/elf-check"
+setglobal ENV.GREASE_BIN = grease
+"$grease" "$root/tests/package-inputs.grease" "$build" "$packager" "$work/rejections"
+# These are public Android test fixture constants. Do not use production keys.
+/usr/bin/env ANDROID_KEYSTORE="$fixture/$public_key_file" ANDROID_KEYSTORE_TYPE=PKCS12 ANDROID_KEY_ALIAS=wegert-debug ANDROID_STORE_PASSWORD=wegert-debug ANDROID_KEY_PASSWORD=wegert-debug ANDROID_EXPECTED_CERT_SHA256="$signer" "$grease" "$root/.github/scripts/package-miro.ysh" "$build" "$out" 18 "$packager"
+/usr/bin/cp "$work/elf-check/results.tsv" "$out/native-inspection.tsv"
+/usr/bin/cp "$work/rejections/results.tsv" "$out/input-rejections.tsv"
+for material in halite quartz bismuth pyrite; do
+  var base = "$out/crystal-$material-c67-arm64-v8a"
+  var apk = "$base.apk"
+  var receipt = "$base.receipt.tsv"
+  var checked = "$out/$material.aici.tsv"
+  var package = "org.isomorphisms.crystal.$material"
+  var payload = "$build/native/$material/libcrystal.so"
+  var native_hash = $(/usr/bin/sha256sum "$payload" | /usr/bin/awk '{print $1}')
+  var apk_hash = $(/usr/bin/sha256sum "$apk" | /usr/bin/awk '{print $1}')
+  require_field "$receipt" source_commit "$head"
+  require_field "$receipt" native_sha256 "$native_hash"
+  require_field "$receipt" package "$package"
+  require_field "$receipt" version_code 18
+  require_field "$receipt" signer_cert_sha256 "$signer"
+  require_field "$receipt" apk_sha256 "$apk_hash"
+  /usr/bin/unzip -p "$apk" lib/arm64-v8a/libcrystal.so | /usr/bin/cmp - "$payload"
+  # Use the checker at its own declared Bash boundary. Its authority check
+  # verifies both pins against the project branches before inspecting bytes.
+  /usr/bin/env AICI_POLICY_REF="$policy_ref" AICI_APK="$apk" AICI_ROOT="$root" AICI_PACKAGER_ROOT="$packager" AICI_PACKAGER_RECEIPT="$receipt" AICI_EXPECTED_ABI=arm64-v8a AICI_SIGNING_LANE=test AICI_REQUIRE_NO_DEX=true AICI_RECEIPT_OUTPUT="$checked" /usr/bin/bash "$policy/android-producer/check.sh"
+  require_field "$checked" result PASS
+  require_field "$checked" signing_lane test
+  require_field "$checked" policy_commit "$policy_ref"
+  require_field "$checked" packager_commit "$packager_ref"
+  require_field "$checked" package "$package"
+  require_field "$checked" apk_sha256 "$apk_hash"
+  require_field "$checked" update_identity_result NOT_VERIFIED
+done
+echo 'Four test APKs matched their ARM64 libraries. Release, replacement and physical acceptance remain open.'
