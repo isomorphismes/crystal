@@ -90,6 +90,145 @@ static void sharp_facets(Model model,Camera3D camera,const CrystalSurface *net,
     assert(update_raylib_mesh(mesh,net) && facet_errors(model,camera,net,rgba,h,0)==0);
     printf("Halite half-width %.3f: 18 face samples; averaged-normal channel errors %d\n",h,errors);
 }
+static void tap_control(CrystalViewer *v,ViewAction action) {
+    Rectangle r=viewer_button(action,W,H);
+    Vector2 p={r.x+r.width/2,r.y+r.height/2};
+    assert(viewer_input(v,(ViewInput){.phase=VIEW_DOWN,.count=1,.id=7,.position=p},W,H)==NO_ACTION);
+    assert(viewer_input(v,(ViewInput){.phase=VIEW_UP,.id=7,.position=p},W,H)==action);
+}
+static bool occupied(const unsigned char *image,int x,int y) {
+    const unsigned char *p=image+4*(y*W+x);
+    return p[0]!=18 || p[1]!=20 || p[2]!=25;
+}
+static int silhouette_area(const unsigned char *image) {
+    int area=0;
+    for(int y=0;y<H;y++) for(int x=0;x<W;x++) if(occupied(image,x,y)) {
+        assert(x>2 && x<W-3 && y>2 && y<H-3);
+        area++;
+    }
+    assert(area>1000);
+    return area;
+}
+/* Clip a camera ray against the six prism faces and two sets of six
+ * rhombohedral faces. At the two fully faceted times used here there is no
+ * spherical cap. This calculation knows neither the mesh nor its normals. */
+static bool quartz_hit(Vector3 eye,Vector3 ray,int hand,double t) {
+    double enter=0,leave=INFINITY;
+    for(int side=0;side<6;side++) for(int pole=-1;pole<=1;pole++) {
+        double angle=side*M_PI/3+(pole?pole*.12*hand:M_PI/6);
+        double offset=pole?sqrt(2)*(.12+((side%2)?.43:.36)*t):.12+.30*t;
+        double origin=eye.x*cos(angle)+eye.y*pole+eye.z*sin(angle);
+        double slope=ray.x*cos(angle)+ray.y*pole+ray.z*sin(angle);
+        if(slope>0) leave=fmin(leave,(offset-origin)/slope);
+        else if(slope<0) enter=fmax(enter,(offset-origin)/slope);
+        else if(origin>offset) return false;
+        if(leave<enter) return false;
+    }
+    return true;
+}
+static int quartz_hand(const unsigned char *image,Camera3D camera,Matrix pose,double t) {
+    Matrix inv=MatrixInvert(pose);
+    Vector3 eye=Vector3Transform(camera.position,inv);
+    Vector3 forward=Vector3Normalize(Vector3Negate(eye));
+    Vector3 right=Vector3Normalize(Vector3CrossProduct(forward,Vector3Transform(camera.up,inv)));
+    Vector3 up=Vector3CrossProduct(right,forward);
+    double pixel=2*tan(camera.fovy*M_PI/360)/H;
+    int plus=0,minus=0;
+    /* Only pixels distinguishing the two hypotheses are informative. Leave
+     * a two-pixel margin around the raster boundary for the edge overlay. */
+    for(int y=3;y<H-3;y+=2) for(int x=3;x<W-3;x+=2) {
+        Vector3 ray=Vector3Add(forward,Vector3Add(Vector3Scale(right,(x+.5-W/2)*pixel),
+                                                 Vector3Scale(up,(y+.5-H/2)*pixel)));
+        bool positive=quartz_hit(eye,ray,1,t);
+        if(positive==quartz_hit(eye,ray,-1,t)) continue;
+        bool center=occupied(image,x,y),inside_margin=true;
+        for(int j=-2;j<=2;j++) for(int i=-2;i<=2;i++)
+            if(center!=occupied(image,x+i,y+j)) inside_margin=false;
+        if(!inside_margin) continue;
+        if(positive==center) plus++; else minus++;
+    }
+    printf("Quartz t=%.2f silhouette matches: + %d, - %d\n",t,plus,minus);
+    if(plus+minus<50) return 0;
+    if(plus>20*minus) return 1;
+    if(minus>20*plus) return -1;
+    return 0;
+}
+static bool visibly_larger(const unsigned char *before,const unsigned char *after) {
+    return silhouette_area(after)>1.3*silhouette_area(before);
+}
+static void resumed_frames(Model model,CrystalGrowth growth,float spin,bool mirror) {
+    GrowthMaterial material=growth.law.material;
+    CrystalViewer v={.mode=2,.spinning=true,.quartz=material==GROWTH_QUARTZ};
+    GrowthMetrics metrics;
+    assert(growth.steps==150 && growth_validate(&growth,&metrics));
+    viewer_seed(&v,metrics.maximum_radius,W,H);
+    tap_control(&v,PAUSE_GROWTH);
+    growth.paused=v.paused;
+    tap_control(&v,HOLD_SCALE);
+    tap_control(&v,CLOSER);
+    /* Keep the two Quartz hands in the same pose. Lift the Bismuth cap into
+     * view and keep the complete step-200 silhouette inside the viewport. */
+    const Vector2 drag[]={{0,0},{23,-27},{30,42},{0,15}};
+    Vector2 origin={200,500},end=Vector2Add(origin,drag[material]);
+    viewer_input(&v,(ViewInput){.phase=VIEW_DOWN,.count=1,.id=7,.position=origin},W,H);
+    viewer_input(&v,(ViewInput){.phase=VIEW_MOVE,.count=1,.id=7,.position=end},W,H);
+    viewer_input(&v,(ViewInput){.phase=VIEW_UP,.id=7,.position=end},W,H);
+    if(mirror) {
+        tap_control(&v,MIRROR_HAND);
+        assert(growth_mirror_quartz(&growth));
+    }
+    const CrystalViewer fixed=v;
+    for(int stage=0;stage<2;stage++) {
+        if(stage) {
+            FILE *file=tmpfile();
+            assert(file && growth_save(file,&growth) && viewer_save(file,&v));
+            rewind(file);
+            assert(growth_load(file,&growth) && growth.paused);
+            v=(CrystalViewer){.quartz=fixed.quartz,.paused=growth.paused};
+            viewer_seed(&v,metrics.maximum_radius,W,H);
+            assert(viewer_restore(file,&v));
+            fclose(file);
+            assert(growth_step(&growth,.25) && growth.steps==150);
+            tap_control(&v,PAUSE_GROWTH);
+            growth.paused=v.paused;
+            for(int i=0;i<50;i++) {
+                assert(growth_step(&growth,.02) && growth_validate(&growth,&metrics));
+                viewer_bounds(&v,metrics.maximum_radius,W,H);
+                assert(v.zoom.distance==fixed.zoom.distance && !v.automatic_fit && !v.spinning);
+            }
+            tap_control(&v,PAUSE_GROWTH);
+            growth.paused=v.paused;
+        }
+        assert(growth.paused && growth.steps==(uint64_t)(150+50*stage));
+        CrystalSurface surface;
+        assert(growth_surface(&growth,&surface) && update_raylib_mesh(&model.meshes[0],&surface));
+        CrystalEdge edges[MAX_NET_EDGES];
+        int count=collect_boundary_edges(&surface,edges);
+        assert(count>0);
+        model.transform=viewer_pose(&v,true,spin,.02);
+        assert(v.pitch==fixed.pitch && v.yaw==fixed.yaw && v.zoom.distance==fixed.zoom.distance);
+        Camera3D camera=viewer_camera(&v);
+        CrystalClip clip=viewer_clip(v.zoom.distance,metrics.maximum_radius);
+        rlSetClipPlanes(clip.near_plane,clip.far_plane);
+        glClearColor(18.f/255,20.f/255,25.f/255,1);
+        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        crystal_frame(camera,model,&surface,edges,count,v.mode,v.xray,NULL);
+        unsigned char *image=pixels[2*mirror+stage];
+        glReadPixels(0,0,W,H,GL_RGBA,GL_UNSIGNED_BYTE,image);
+        check();
+        printf("material %d step %llu distance %.8g volume %.9g foreground %d\n",material,
+            (unsigned long long)growth.steps,v.zoom.distance,metrics.volume,silhouette_area(image));
+        if(v.quartz) {
+            int expected=mirror?-1:1;
+            assert(growth.law.handedness==expected);
+            assert(quartz_hand(image,camera,model.transform,growth.time)==expected);
+            if(mirror) assert(quartz_hand(pixels[stage],camera,model.transform,growth.time)!=expected);
+        }
+    }
+    unsigned char *early=pixels[2*mirror];
+    assert(visibly_larger(early,pixels[2*mirror+1]) && !visibly_larger(early,early));
+}
+
 int main(void) {
  EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);
  EGLint n=0, major=0, minor=0;
@@ -121,7 +260,14 @@ int main(void) {
   model.materials[0].shader=shader;check();
   CrystalPast past={0};
   viewer_remember(&past,&net,0);
-  for(int i=1;i<=200;i++){assert(growth_step(&growth,.02)); if(i%50==0){assert(growth_surface(&growth,&net));viewer_remember(&past,&net,growth.steps);}}
+  for(int i=1;i<=200;i++){
+   assert(growth_step(&growth,.02));
+   if(i%50==0){assert(growth_surface(&growth,&net));viewer_remember(&past,&net,growth.steps);}
+   if(i==150) {
+    resumed_frames(model,growth,preset.spin,false);
+    if(k==GROWTH_QUARTZ) resumed_frames(model,growth,preset.spin,true);
+   }
+  }
   assert(update_raylib_mesh(&model.meshes[0],&net));check();
   CrystalEdge edges[MAX_NET_EDGES]; int edge_count=collect_boundary_edges(&net,edges);assert(edge_count>0);
   GrowthMetrics m;assert(growth_validate(&growth,&m)); CrystalViewer view={0};

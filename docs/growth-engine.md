@@ -85,6 +85,23 @@ oblique faces erasing portions of the two-pixel lines.
 
 ### Verification
 
+The GLES test also renders step 150, saves and restores a paused crystal,
+then grows it another 50 steps. The screen must show at least 30 percent
+more foreground area without changing the camera distance, yaw or pitch.
+Repeating the first frame must fail that comparison. For Quartz it clips
+viewing rays against each hand’s 18 analytical planes and uses only the
+pixels where their predictions differ, away from rasterized edges. A
+repeated positive-hand frame must fail the negative-hand comparison.
+
+On the ARM64 diagnostic path, the workflow builds four version 18 test
+APKs with the registered public test fixture. It checks the exact payload
+and the Android producer test receipt before the API 34 touch replay.
+ICK compiles the policy kernel, including its assignment syntax. The
+application is still built by the recorded NDK recipe. An emulator replay
+can exercise launch, zoom, fixed-scale growth and relaunch. It cannot
+establish physical C67 behavior, compatible replacement of an installed
+APK, or deployment of the separate production service.
+
 The [host runner](../tests/run-host.ysh) checks the NDK and dependency pins.
 The [workflow](../.github/workflows/build-miro-apks.yml) runs the source tests
 separately from the registered Android producer. The tests exercise
