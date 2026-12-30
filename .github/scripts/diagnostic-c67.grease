@@ -37,6 +37,15 @@ setglobal ENV.GREASE_BIN = grease
 /usr/bin/env ANDROID_KEYSTORE="$fixture/$public_key_file" ANDROID_KEYSTORE_TYPE=PKCS12 ANDROID_KEY_ALIAS=wegert-debug ANDROID_STORE_PASSWORD=wegert-debug ANDROID_KEY_PASSWORD=wegert-debug ANDROID_EXPECTED_CERT_SHA256="$signer" "$grease" "$root/.github/scripts/package-miro.ysh" "$build" "$out" 18 "$packager"
 /usr/bin/cp "$work/elf-check/results.tsv" "$out/native-inspection.tsv"
 /usr/bin/cp "$work/rejections/results.tsv" "$out/input-rejections.tsv"
+# The policy's check.sh calls cc twice. The kernel includes ICK assignments.
+# Scope its compiler name to that one child and keep the policy checkout intact.
+var compiler = ENV.ICK
+test -x "$compiler"
+test "$[ENV.ICK_FLAGS]" = '-fno-link-libatomic'
+var adapter = "$work/policy-compiler"
+/usr/bin/mkdir -m 700 "$adapter"
+/usr/bin/printf '#!%s\nset -eu -o pipefail\nexec "$[ENV.ICK]" -fno-link-libatomic "$@"\n' "$grease" > "$adapter/cc"
+/usr/bin/chmod 700 "$adapter/cc"
 for material in halite quartz bismuth pyrite; do
   var base = "$out/crystal-$material-c67-arm64-v8a"
   var apk = "$base.apk"
@@ -55,7 +64,7 @@ for material in halite quartz bismuth pyrite; do
   /usr/bin/unzip -p "$apk" lib/arm64-v8a/libcrystal.so | /usr/bin/cmp - "$payload"
   # Use the checker at its own declared Bash boundary. Its authority check
   # verifies both pins against the project branches before inspecting bytes.
-  /usr/bin/env AICI_POLICY_REF="$policy_ref" AICI_APK="$apk" AICI_ROOT="$root" AICI_PACKAGER_ROOT="$packager" AICI_PACKAGER_RECEIPT="$receipt" AICI_EXPECTED_ABI=arm64-v8a AICI_SIGNING_LANE=test AICI_REQUIRE_NO_DEX=true AICI_RECEIPT_OUTPUT="$checked" /usr/bin/bash "$policy/android-producer/check.sh"
+  /usr/bin/env PATH="$adapter:$[ENV.PATH]" AICI_POLICY_REF="$policy_ref" AICI_APK="$apk" AICI_ROOT="$root" AICI_PACKAGER_ROOT="$packager" AICI_PACKAGER_RECEIPT="$receipt" AICI_EXPECTED_ABI=arm64-v8a AICI_SIGNING_LANE=test AICI_REQUIRE_NO_DEX=true AICI_RECEIPT_OUTPUT="$checked" /usr/bin/bash "$policy/android-producer/check.sh"
   require_field "$checked" result PASS
   require_field "$checked" signing_lane test
   require_field "$checked" policy_commit "$policy_ref"

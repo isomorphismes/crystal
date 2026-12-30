@@ -129,10 +129,15 @@ jobs:
           sparse-checkout: _/build/app/wegert-debug.keystore
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - name: Qualify ICK for the test policy's host verifier
+        id: policy-ick
+        uses: isomorphisms/ai-ci/ick-host@4ea071a96239f3a29ca6d98454feb59947d87cfe
       - name: Verify four ARM64 diagnostic APKs with the registered public test identity
         shell: /usr/bin/env ./.android-observer-tools/runtime/.build/grease/bin/grease {0}
         env:
           CRYSTAL_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          ICK: ${{ steps.policy-ick.outputs.compiler }}
+          ICK_FLAGS: ${{ steps.policy-ick.outputs.link_flags }}
         run: |
           set -eu -o pipefail
           "$[ENV.ANDROID_HOME]/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-34'
